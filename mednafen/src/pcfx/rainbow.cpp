@@ -130,22 +130,21 @@ static int32 rb_starve_bytes = 0;   // how far past the block the decode ran
 // actually looks and replaces the ones that are clearly not picture.
 //
 // The measure is mean absolute horizontal luma difference within a column.
-// Calibrated over 460,000 decoded strips of real gameplay: ordinary detailed
-// video reached 35, genuinely corrupt strips scored 43 to 201. The test here
+// Calibrated over 460,000 decoded strips of Queen of Queens gameplay: ordinary
+// detailed video reached 35, genuinely corrupt strips scored 43 to 201. The test here
 // is also self-calibrating per strip - a column must stand far above the
 // median of its own strip - so detailed footage does not trip it.
 //
-// Replacement uses HappyColor, the fill the format itself uses for null-run
-// columns. Stateless: no frame history, no row tracking, nothing read past the
-// declared block size.
+// A condemned strip is replaced with the same strip row from the previous
+// frame (see RB_STRIPS_PER_FRAME below). Where no clean copy of the row exists
+// yet, the corrupt columns are filled from the nearest clean column to their
+// left, or with HappyColor, the fill the format uses for null-run columns.
+// Nothing is read past the declared block size.
 //
 // Set RB_FIX_NOISY_COLUMNS false for stock behaviour.
-// DETECTION ONLY in this build. The metric cannot be calibrated outside the
-// emulator (the captured byte dumps do not carry the quantisation tables that
-// were live, so an offline decode produces wrong pixel values). So this build
-// measures and REPORTS what it would replace, and changes nothing on screen.
-// Once the log shows the detector separating real corruption from ordinary
-// detailed video, the replacement gets switched on.
+// The metric cannot be calibrated outside the emulator (the captured byte
+// dumps do not carry the quantisation tables that were live, so an offline
+// decode produces wrong pixel values). It was calibrated in-emulator.
 static const bool   RB_FIX_NOISY_COLUMNS  = true;
 // Calibrated in-emulator over 350,000 strips (~5.6 million column readings).
 // The two populations are cleanly separated:
@@ -157,6 +156,9 @@ static const bool   RB_FIX_NOISY_COLUMNS  = true;
 // 83, 90, 95, 96, 124, 142, 151 and 166. A floor of 40 caught columns scoring
 // 41 next to neighbours at 32 - ordinary detail, repaired unnecessarily for 32
 // consecutive strips. 60 sits inside the empty band between the populations.
+// That separation holds for Queen of Queens footage only: the BIOS boot logo
+// and Kishin Douji Zenki FX reach 60 to 65 in genuine picture, which is why a
+// luma-noisy column also needs chroma noise (RB_LUMA_CHROMA_MIN).
 static const uint32 RB_NOISE_FLOOR        = 60;
 static const uint32 RB_NOISE_RATIO        = 3;
 
@@ -164,8 +166,24 @@ static const uint32 RB_NOISE_RATIO        = 3;
 // swing U/V hard while luma stays flat - a luma-only measure scores that near
 // zero and misses it entirely. Set equal to the luma floor as a starting point;
 // real video generally varies less in chroma than in luma, so this is
-// conservative. The log reports chroma alongside luma so it can be tuned.
+// conservative.
 static const uint32 RB_CHROMA_FLOOR       = 60;
+
+// Luma noise alone does not condemn a column. A desync decodes garbage into
+// both luma and chroma, so a corrupt column carries colour noise as well; a
+// sharp but genuine edge (a hair outline, the BIOS boot logo) is luma detail
+// with almost no chroma variation. A luma-noisy column therefore also needs at
+// least this much chroma noise to count as corrupt.
+//
+// Measured 2026-12-06. False hits under the luma floor alone: the BIOS boot
+// logo (every disc, luma 60 to 65, chroma 0) and Kishin Douji Zenki FX (40
+// strips, luma 60, chroma 6 or less), where the held strip left one band of
+// the picture behind from an earlier frame. Real corruption in Queen of
+// Queens (Hokuto's tope con hilo and northern lights bomb in Asuka's tips, and
+// COM vs COM matches with Toyota, Hokuto and Aja Kong): 37 strips, each either
+// starved or carrying chroma noise of 35 or more in a noisy column. All 37
+// are still condemned.
+static const uint32 RB_LUMA_CHROMA_MIN    = 16;
 
 // Second, independent trigger: the block ran dry.
 //
@@ -925,8 +943,9 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
 
       // A column is corrupt if either luma or chroma is both above an absolute
       // floor and well above the median of its own strip, so the test adapts to
-      // the content rather than assuming a fixed level of detail.
-      bad[c] = (v  >= RB_NOISE_FLOOR  && v  >= median   * RB_NOISE_RATIO) ||
+      // the content rather than assuming a fixed level of detail. Luma noise
+      // counts only with chroma noise beside it (RB_LUMA_CHROMA_MIN).
+      bad[c] = (v  >= RB_NOISE_FLOOR  && v  >= median   * RB_NOISE_RATIO && vc >= RB_LUMA_CHROMA_MIN) ||
                (vc >= RB_CHROMA_FLOOR && vc >= median_c * RB_NOISE_RATIO);
 
       if(bad[c] && first_bad < 0)

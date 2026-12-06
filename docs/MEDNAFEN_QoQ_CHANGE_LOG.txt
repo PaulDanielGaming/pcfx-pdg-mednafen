@@ -1,7 +1,7 @@
 ================================================================
 PC-FX PDG Mednafen : change log
                    : Paul Daniel
-                   : last updated 2026-12-04
+                   : last updated 2026-12-06
 ================================================================
 
   Five improvements, across four files plus one added library,
@@ -71,7 +71,9 @@ PC-FX PDG Mednafen : change log
         size (starvation)
     Repair by repeating that strip from the previous frame.
     Repairs are grouped into contiguous runs, absorbing gaps of
-    up to two columns. Noise floor is 60.
+    up to two columns. Noise floor is 60. Since Dec 6 2026 a
+    luma-noisy column also needs chroma noise of 16 or more
+    (section 14).
 
   WHY REPEAT RATHER THAN RECONSTRUCT
     No reconstruction avoids looking unnatural, and real PC-FX
@@ -859,6 +861,50 @@ PC-FX PDG Mednafen : change log
     exception, as reported.
     Linux and Windows builds clean apart from the existing
     warnings.
+
+================================================================
+14. CONFETTI REPAIR: LUMA NOISE NEEDS CHROMA (Dec 6 2026)
+----------------------------------------------------------------
+
+  CAUSE
+    Kishin Douji Zenki FX (FXHUD505): the noise trigger
+    condemned 40 strips of genuine picture, luma 60 to 65 at
+    one column, chroma 6 or less, block complete. The repair
+    held the previous frame's strip, so one 16-line band of
+    the picture stayed behind from an earlier frame. Seen in
+    the story opening (the shot before the refrigerator, Zenki's
+    hair sliding in beside Chiaki, every frame of the shot) and
+    in the intro at 123.3 s and 123.7 s. Also condemned: the
+    BIOS boot logo, row 13, on every disc (luma 60 to 65,
+    chroma 0). Present since the August repair; the Nov 22 and
+    Nov 30 builds show the same band. With the repair off, the
+    band is gone and the picture matches stock.
+
+  CHANGE
+    rainbow.cpp: a column counts as corrupt on luma only when
+    its chroma noise is 16 or more (RB_LUMA_CHROMA_MIN). The
+    chroma trigger and the short-block trigger (more than 8
+    bytes short) are unchanged. Outdated comments in the repair
+    notes corrected.
+
+  RESULT
+    Logged in the emulator with every condemned strip outlined,
+    old rule against new:
+      Queen of Queens, Asuka's tips, Hokuto's tope con hilo and
+      northern lights bomb: 4 strips, all kept. COM vs COM,
+      Toyota v Aja Kong and Hokuto v Toyota: 33 strips, all
+      kept. Each of the 37 ran short of its block or carried
+      chroma 35 or more in a noisy column.
+      BIOS boot logo: 4 strips, none kept.
+      Zenki: 41 strips, 1 kept (403 to 1169 bytes short, not on
+      screen at the time).
+    Tope con hilo with the repair off shows the confetti bar;
+    the new build repairs it. Zenki on the new build against
+    stock: BIOS logo, intro and story opening match apart from
+    the colour settings; gameplay frame cadence matches stock
+    (no stall over 2 frames in either).
+    Far East of Eden and Battle Heat boot to their openings,
+    no strip condemned. Linux and Windows builds clean.
 
 ================================================================
 SETTINGS REFERENCE

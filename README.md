@@ -228,6 +228,16 @@ Condemn a strip on either of two independent triggers: the decoded picture measu
 
 22 repairs across 250,000 strips. Not visible in gameplay; findable only in the log. A magenta test build confirmed every repair reaches the screen and every observed glitch had a matching log entry.
 
+### Revised December 2026: luma noise needs chroma noise
+
+The noise trigger fired on genuine picture in other games. In Kishin Douji Zenki FX it condemned 40 strips of sharp but correct detail (luma 60, chroma 6 or less), and the held strip left one band of the picture behind from an earlier frame, in the story opening (the shot before the refrigerator) and twice in the intro. It also fired on the BIOS boot logo on every disc (luma 60 to 65, chroma 0). A desync decodes garbage into luma and chroma alike, so a luma-noisy column now also needs chroma noise of at least 16 (`RB_LUMA_CHROMA_MIN`) to count as corrupt. The short-block trigger and the chroma trigger are unchanged.
+
+Checked in the emulator with every condemned strip logged and outlined:
+
+- Queen of Queens: Hokuto's tope con hilo and northern lights bomb in Asuka's tips, and COM vs COM matches (Toyota against Aja Kong, Hokuto against Toyota). All 37 corrupt strips are still condemned; each either ran short of its block or carried chroma noise of 35 or more in a noisy column. The tope con hilo confetti bar is still repaired on screen.
+- Zenki: the BIOS logo, intro and story opening match stock Mednafen apart from the colour settings, and gameplay runs at the same frame cadence as stock. The one strip still condemned ran short of its block and is not on screen at the time.
+- Far East of Eden and Battle Heat boot to their openings with no strip condemned.
+
 ---
 
 ## 5. CD seek latency — `scsicd.cpp`
