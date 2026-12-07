@@ -1281,16 +1281,6 @@ static const MDFNSetting_EnumList HDCWidthList[] =
  { NULL, 0 },
 };
 
-static const MDFNSetting_EnumList NTSCModeList[] =
-{
- { "off",        0, gettext_noop("Disabled"), gettext_noop("Raw 256-wide output, no filtering.") },
- { "svideo",     1, gettext_noop("S-Video"), gettext_noop("Colour bleed without composite artifacts.") },
- { "composite",  2, gettext_noop("Composite"), gettext_noop("Colour bleed plus dot crawl and artifacts.") },
- { "rgb",        3, gettext_noop("RGB"), gettext_noop("Crisp; minimal artifacts.") },
- { "monochrome", 4, gettext_noop("Monochrome"), gettext_noop("Desaturated with artifacts.") },
- { NULL, 0 },
-};
-
 static const MDFNSetting PCFXSettings[] =
 {
   { "pcfx.input.port1.multitap", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Enable multitap on PC-FX port 1."), gettext_noop("EXPERIMENTAL emulation of the unreleased multitap.  Enables ports 3 4 5."), MDFNST_BOOL, "0", NULL, NULL },
@@ -1348,17 +1338,8 @@ static const MDFNSetting PCFXSettings[] =
   { "pcfx.cd_buffer_kb", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("CD drive read-ahead buffer size in kilobytes."), gettext_noop("240 is calibrated against a real PC-FX capture of Queen of Queens; 64 is stock Mednafen. Save states made with a different size do not restore the drive buffer."), MDFNST_UINT, "240", "16", "1024" },
   { "pcfx.cd_resume_level_kb", MDFNSF_NOFLAGS, gettext_noop("Buffered data level in kilobytes at which the CD drive restarts reading after its buffer filled."), gettext_noop("28 is calibrated against a real PC-FX capture of Queen of Queens. 0 restarts as soon as one sector fits (stock Mednafen)."), MDFNST_UINT, "28", "0", "1024" },
   { "pcfx.cd_resume_ms", MDFNSF_NOFLAGS, gettext_noop("Delay in milliseconds before the CD drive delivers data again after restarting."), gettext_noop("280 is calibrated against a real PC-FX capture of Queen of Queens. 0 is stock Mednafen."), MDFNST_FLOAT, "280", "0", "1000" },
-  { "pcfx.chroma_gain", MDFNSF_NOFLAGS, gettext_noop("Chroma gain applied to the YUV to RGB matrix."), gettext_noop("Above 1.0 trims residual opposite-channel content out of saturated colours, turning bright red into crimson. 1.0 is plain BT.601; 1.1384 is the full limited-range to full-range chroma correction."), MDFNST_FLOAT, "0.96", "0.50", "2.00" },
-  { "pcfx.gamma", MDFNSF_NOFLAGS, gettext_noop("Midtone gamma."), gettext_noop("Below 1.0 pulls midtones down while leaving black and white alone, which makes saturated colours read deeper and richer. 1.0 disables."), MDFNST_FLOAT, "0.97", "0.50", "2.00" },
-  { "pcfx.ntsc", MDFNSF_NOFLAGS, gettext_noop("NTSC video signal simulation."), gettext_noop("Recreates the analog bandwidth limiting and chroma bleed a CRT performs, which fills in hard luma edges rather than merely blurring them. Widens output to 602 pixels, so xscale needs reducing to suit."), MDFNST_ENUM, "off", NULL, NULL, NULL, NULL, NTSCModeList },
-  { "pcfx.ntsc.sharpness", MDFNSF_NOFLAGS, gettext_noop("NTSC edge sharpness."), gettext_noop("Lower values soften hard luma edges, which is what removes stair-stepping on diagonals."), MDFNST_FLOAT, "-0.20", "-2.0", "2.0" },
-  { "pcfx.ntsc.resolution", MDFNSF_NOFLAGS, gettext_noop("NTSC image resolution."), gettext_noop("Lower values reduce horizontal detail, widening edge transitions."), MDFNST_FLOAT, "-0.25", "-2.0", "2.0" },
-  { "pcfx.ntsc.brightness", MDFNSF_NOFLAGS, gettext_noop("NTSC brightness offset."), gettext_noop("The filter costs roughly 5%% brightness; the default compensates for it. Offset from the preset, 0.0 leaves it alone."), MDFNST_FLOAT, "0.05", "-1.0", "1.0" },
-  { "pcfx.ntsc.contrast", MDFNSF_NOFLAGS, gettext_noop("NTSC contrast offset."), nullptr, MDFNST_FLOAT, "0.0", "-1.0", "1.0" },
-  { "pcfx.ntsc.bleed", MDFNSF_NOFLAGS, gettext_noop("NTSC colour bleed."), nullptr, MDFNST_FLOAT, "0.0", "-2.0", "2.0" },
-  { "pcfx.ntsc.fringing", MDFNSF_NOFLAGS, gettext_noop("NTSC colour fringing on brightness changes."), nullptr, MDFNST_FLOAT, "0.0", "-2.0", "2.0" },
-  { "pcfx.ntsc.edge_lo", MDFNSF_NOFLAGS, gettext_noop("NTSC edge gate, lower threshold."), gettext_noop("Local contrast below this gets no edge reconstruction, so the console's own gradient steps are not sharpened into visible bands. Set both thresholds to 0 to filter everything, as before."), MDFNST_UINT, "14", "0", "255" },
-  { "pcfx.ntsc.edge_hi", MDFNSF_NOFLAGS, gettext_noop("NTSC edge gate, upper threshold."), gettext_noop("Local contrast at or above this gets the filter in full. Between the two thresholds it fades in."), MDFNST_UINT, "44", "0", "255" },
+  { "pcfx.chroma_gain", MDFNSF_NOFLAGS, gettext_noop("Chroma gain applied to the YUV to RGB matrix."), gettext_noop("Above 1.0 trims residual opposite-channel content out of saturated colours, turning bright red into crimson. 1.0 is plain BT.601; 1.1384 is the full limited-range to full-range chroma correction. The default 0.93 is fitted to a capture of real hardware."), MDFNST_FLOAT, "0.93", "0.50", "2.00" },
+  { "pcfx.gamma", MDFNSF_NOFLAGS, gettext_noop("Midtone gamma."), gettext_noop("Below 1.0 pulls midtones down while leaving black and white alone, which makes saturated colours read deeper and richer. 1.0 disables. The default 0.96 is fitted to a capture of real hardware."), MDFNST_FLOAT, "0.96", "0.50", "2.00" },
   { "pcfx.cdspeed", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Emulated CD-ROM speed."), gettext_noop("Setting the value higher than 2, the default, will decrease loading times in most games by some degree."), MDFNST_UINT, "2", "2", "10" },
 
   { "pcfx.nospritelimit", MDFNSF_NOFLAGS, gettext_noop("Remove 16-sprites-per-scanline hardware limit."), NULL, MDFNST_BOOL, "0" },

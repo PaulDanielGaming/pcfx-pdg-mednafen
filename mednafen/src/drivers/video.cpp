@@ -274,6 +274,8 @@ static const MDFNSetting_EnumList Shader_List[] =
 
     { "goat", 		SHADER_GOAT, 		gettext_noop("Simple approximation of a color TV CRT look."), gettext_noop("Intended for fullscreen modes with a vertical resolution of around 1000 to 1500 pixels.  Doesn't simulate halation and electron beam energy distribution nuances.") },
 
+    { "ravu",		SHADER_RAVU,		gettext_noop("RAVU r2 edge-directed 2x upscale, then bicubic to the window."), gettext_noop("Smooths stair steps on diagonal and curved edges in video and still pictures without blurring them.  Needs framebuffer object support (OpenGL 3.0, GL_ARB_framebuffer_object or GL_EXT_framebuffer_object).  RAVU by bjin (mpv-prescalers), LGPL 3.0 or later.") },
+
     { NULL, 0 },
 };
 
@@ -377,7 +379,10 @@ void Video_MakeSettings(void)
   AddSystemSetting(sysname, "stretch", CSD_stretch, NULL, MDFNST_ENUM, "aspect_mult2", NULL, NULL, NULL, NULL, StretchMode_List);
   AddSystemSetting(sysname, "videoip", CSDvideo_settingsip, NULL, MDFNST_ENUM, default_videoip, NULL, NULL, NULL, NULL, VideoIP_List);
   AddSystemSetting(sysname, "special", CSD_special, CSDE_special, MDFNST_ENUM, "none", NULL, NULL, NULL, NULL, Special_List);
-  AddSystemSetting(sysname, "shader", CSD_shader, CSDE_shader, MDFNST_ENUM, "none", NULL, NULL, NULL, NULL, Shader_List);
+  // PC-FX defaults to RAVU: its FMV and photographic stills show stair steps on diagonal edges
+  // that the RAVU edge-directed upscale removes.  Every other system keeps "none".
+  const char* const default_shader = (sysname && !strcmp(sysname, "pcfx")) ? "ravu" : "none";
+  AddSystemSetting(sysname, "shader", CSD_shader, CSDE_shader, MDFNST_ENUM, default_shader, NULL, NULL, NULL, NULL, Shader_List);
   AddSystemSetting(sysname, "shader.goat.hdiv", gettext_noop("Constant RGB horizontal divergence."), nullptr, MDFNST_FLOAT, "0.50", "-2.00", "2.00");
   AddSystemSetting(sysname, "shader.goat.vdiv", gettext_noop("Constant RGB vertical divergence."), nullptr, MDFNST_FLOAT, "0.50", "-2.00", "2.00");
   AddSystemSetting(sysname, "shader.goat.pat", gettext_noop("Mask pattern."), nullptr, MDFNST_ENUM, "goatron", NULL, NULL, NULL, NULL, GoatPat_List);

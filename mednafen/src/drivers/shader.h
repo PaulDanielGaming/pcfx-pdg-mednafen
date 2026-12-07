@@ -17,6 +17,8 @@ enum ShaderType
         SHADER_IPYNOTXSHARPER,
 
 	SHADER_GOAT,
+
+	SHADER_RAVU,
 };
 
 struct ShaderParams
@@ -49,6 +51,13 @@ class OpenGL_Blitter_Shader
  bool ShaderNeedsBTIP(void);
  bool ShaderNeedsProperIlace(void);
 
+ // Shaders that render intermediate passes off screen before the final draw (RAVU).
+ bool IsMultiPass(void) const { return OurType == SHADER_RAVU; }
+ // Called after the frame is uploaded to src_tex.  Runs the off-screen passes, then leaves the
+ // result bound on texture unit 0 with the final program active, and returns the result's used
+ // and allocated sizes for the final quad's texture coordinates.
+ void RunPrePasses(GLuint src_tex, unsigned w, unsigned h, unsigned tw, unsigned th, unsigned* out_w, unsigned* out_h, unsigned* out_tw, unsigned* out_th);
+
  private:
 
  struct CompiledShader
@@ -71,6 +80,18 @@ class OpenGL_Blitter_Shader
 
  void UpdateGoatMask(const unsigned rotated);
  unsigned GoatMaskLastRot;
+
+ // RAVU state.  CSP[0..2] are the three in-between passes, CSP[3] interleaves them into the
+ // 2x picture and CSP[4] scales the 2x picture to the window.
+ enum { RAVU_INT11 = 0, RAVU_INT10, RAVU_INT01, RAVU_2X, RAVU_TEX_COUNT };
+ GLuint RAVU_FBO;
+ GLuint RAVU_Tex[RAVU_TEX_COUNT];
+ GLuint RAVU_LutTexID;
+ unsigned RAVU_IntTW, RAVU_IntTH;	// allocated (power-of-2) size of the in-between textures
+ unsigned RAVU_OutTW, RAVU_OutTH;	// allocated (power-of-2) size of the 2x texture
+ void RAVU_Init(void);
+ void RAVU_Cleanup(void);
+ void RAVU_DrawTarget(GLuint target_tex, unsigned w, unsigned h);
 };
 
 #endif

@@ -445,6 +445,20 @@ void OpenGL_Blitter::Blit(const MDFN_Surface *src_surface, const MDFN_Rect *src_
 
  p_glTexSubImage2D(GL_TEXTURE_2D, 0, tex_src_rect.x, tex_src_rect.y, tex_src_rect.w, tex_src_rect.h, PixelFormat, PixelType, src_pixies);
 
+ if(shader && shader->IsMultiPass())
+ {
+  unsigned pp_w, pp_h, pp_tw, pp_th;
+
+  shader->RunPrePasses(textures[0], tex_src_rect.w, tex_src_rect.h, tmpwidth, tmpheight, &pp_w, &pp_h, &pp_tw, &pp_th);
+
+  MDFN_Rect pp_rect;
+  pp_rect.x = 0;
+  pp_rect.y = 0;
+  pp_rect.w = pp_w;
+  pp_rect.h = pp_h;
+  MakeSourceCoords(&pp_rect, src_coords, pp_tw, pp_th, 0);
+ }
+
  //
  // Draw texture
  //
@@ -654,6 +668,12 @@ OpenGL_Blitter::OpenGL_Blitter(int scanlines, ShaderType pixshader, const Shader
  DummyBlack = NULL;
  DummyBlackSize = 0;
 
+ p_glGenFramebuffers = NULL;
+ p_glDeleteFramebuffers = NULL;
+ p_glBindFramebuffer = NULL;
+ p_glFramebufferTexture2D = NULL;
+ p_glCheckFramebufferStatus = NULL;
+
  gl_screen_w = 0;
  gl_screen_h = 0;
 
@@ -778,6 +798,33 @@ OpenGL_Blitter::OpenGL_Blitter(int scanlines, ShaderType pixshader, const Shader
   LFG(glDetachObjectARB);
 
   LFG(glGetObjectParameterivARB);
+
+  if(pixshader == SHADER_RAVU)
+  {
+   static const char* const fbo_names[2][5] =
+   {
+    { "glGenFramebuffers", "glDeleteFramebuffers", "glBindFramebuffer", "glFramebufferTexture2D", "glCheckFramebufferStatus" },
+    { "glGenFramebuffersEXT", "glDeleteFramebuffersEXT", "glBindFramebufferEXT", "glFramebufferTexture2DEXT", "glCheckFramebufferStatusEXT" },
+   };
+   int fbo_set = -1;
+
+   if(version_h >= 0x0300 || CheckExtension(extensions, "GL_ARB_framebuffer_object"))
+    fbo_set = 0;
+   else if(CheckExtension(extensions, "GL_EXT_framebuffer_object"))
+    fbo_set = 1;
+
+   if(fbo_set >= 0)
+   {
+    p_glGenFramebuffers = (glGenFramebuffers_Func)SDL_GL_GetProcAddress(fbo_names[fbo_set][0]);
+    p_glDeleteFramebuffers = (glDeleteFramebuffers_Func)SDL_GL_GetProcAddress(fbo_names[fbo_set][1]);
+    p_glBindFramebuffer = (glBindFramebuffer_Func)SDL_GL_GetProcAddress(fbo_names[fbo_set][2]);
+    p_glFramebufferTexture2D = (glFramebufferTexture2D_Func)SDL_GL_GetProcAddress(fbo_names[fbo_set][3]);
+    p_glCheckFramebufferStatus = (glCheckFramebufferStatus_Func)SDL_GL_GetProcAddress(fbo_names[fbo_set][4]);
+   }
+
+   if(!p_glGenFramebuffers || !p_glDeleteFramebuffers || !p_glBindFramebuffer || !p_glFramebufferTexture2D || !p_glCheckFramebufferStatus)
+    throw MDFN_Error(0, _("The \"ravu\" shader needs framebuffer objects (OpenGL 3.0, GL_ARB_framebuffer_object or GL_EXT_framebuffer_object), which this OpenGL implementation does not provide."));
+  }
 
   shader = new OpenGL_Blitter_Shader(this, pixshader, shader_params);
   SupportNPOT = 0; 	 // Our pixel shaders don't work right with NPOT textures(for them to do so would probably necessitate rewriting them to use texelFetch)

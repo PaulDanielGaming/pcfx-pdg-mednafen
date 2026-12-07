@@ -2,15 +2,15 @@
 
 PC-FX PDG Mednafen is a fork of [pce-devel/mednafenPceDev](https://github.com/pce-devel/mednafenPceDev) carrying five improvements to PC-FX emulation and a timing calibration against real hardware, produced while making the English translation patch for *AJW Queen of Queens*.
 
-Two of them are correctness bugs in Mednafen's PC-FX core that had gone unfound for around twenty years. Every fix here was measured against real hardware captures or a first-principles test. Only the display option defaults (colour strength and the NTSC filter values) were set by side-by-side viewing. **Every claim below comes with a recipe to verify it yourself** from a stock tree.
+Two of them are correctness bugs in Mednafen's PC-FX core that had gone unfound for around twenty years. Every fix here was measured against real hardware captures or a first-principles test. The colour defaults are fitted to the same hardware capture (section 2). **Every claim below comes with a recipe to verify it yourself** from a stock tree.
 
 > **Scope and testing.** This fork was made while producing one translation patch, and **it has only been tested on *AJW Queen of Queens*.** That is a real limitation and worth stating plainly.
 >
-> The fixes themselves are not game-specific, with one exception. The grey block fix and the colour matrix correction are bugs in Mednafen's RAINBOW and KING code — they affect any PC-FX title using FMV or YUV graphics. The seek latency and the drive timing are general CD behaviour, fitted on this game's discs. The NTSC filter is a display option. **Only the confetti repair is shaped around this game**, because it is triggered by encoding defects in these particular video streams.
+> The fixes themselves are not game-specific, with one exception. The grey block fix and the colour matrix correction are bugs in Mednafen's RAINBOW and KING code — they affect any PC-FX title using FMV or YUV graphics. The seek latency and the drive timing are general CD behaviour, fitted on this game's discs. The RAVU upscale (section 3) is a display option. **Only the confetti repair is shaped around this game**, because it is triggered by encoding defects in these particular video streams.
 >
 > The changes in this build are the closest approximation of the PC-FX that the available test hardware allows. All measurements come from one console, a PC-FX Model B with a new replacement laser, captured over S-Video through a RetroTINK 2X at 60 frames a second. Each change is tied to a capture or a diagnostic-disc measurement and is documented with its cause and source. The testing is not exhaustive. The build improves on stock Mednafen in the areas measured, and other behaviour of the hardware remains untested. Areas with no surviving Hudson documentation, the HuC6271 above all, rest on retail-disc behaviour and captures. Results on other consoles, drives and capture chains may differ.
 >
-> If you run other PC-FX titles with this build, reports are welcome. For comparison, `pcfx.ntsc off`, `pcfx.chroma_gain 1.0` and `pcfx.gamma 1.0` turn off the display options and leave plain BT.601 colour (stock Mednafen's analog matrix is not selectable). The stock value of each drive and CPU timing setting is listed under [Settings](#settings).
+> If you run other PC-FX titles with this build, reports are welcome. For comparison, `pcfx.shader none`, `pcfx.chroma_gain 1.0` and `pcfx.gamma 1.0` turn off the display options and leave the unscaled picture in plain BT.601 colour (stock Mednafen's analog matrix is not selectable). The stock value of each drive and CPU timing setting is listed under [Settings](#settings).
 
 **Patch:** [romhacking.net](https://www.romhacking.net/translations/7504/) · [archive.org](https://archive.org/details/pauldaniel-PCFX-english-translations)
 **Footage:** [youtube.com/@paul_daniel_gaming](https://www.youtube.com/@paul_daniel_gaming)
@@ -21,7 +21,7 @@ Two of them are correctness bugs in Mednafen's PC-FX core that had gone unfound 
 
 1. [Grey block fix](#1-grey-block-fix--rainbowcpp) — discarded quantizer opcodes
 2. [Colour matrix](#2-colour-matrix--kingcpp) — wrong YUV→RGB coefficients
-3. [NTSC signal simulation](#3-ntsc-signal-simulation--kingcpp--ntsc) — analog bandwidth filter
+3. [RAVU edge-directed upscale](#3-ravu-edge-directed-upscale-driversshadercpp) — stair steps on diagonal edges
 4. [Confetti bar repair](#4-confetti-bar-repair--rainbowcpp) — corrupt strip detection
 5. [CD seek latency](#5-cd-seek-latency--scsicdcpp) — head travel delay
 6. [Hardware timing calibration](#6-hardware-timing-calibration) — drive and CPU timing against a 60 fps capture
@@ -157,10 +157,26 @@ BT.601 coefficients × an adjustable chroma gain, `lrint` instead of truncation,
 | | R | G | B | G/R | B/R |
 |---|---|---|---|---|---|
 | WWF photograph of Aja Kong's singlet | 175 | 81 | 64 | 0.460 | 0.368 |
-| this build, settled settings | 195 | 86 | 53 | 0.442 | 0.272 |
+| this build, September 2026 settings (chroma 1.04, gamma 0.84) | 195 | 86 | 53 | 0.442 | 0.272 |
 | stock Mednafen | ~170 | ~105 | ~72 | ~0.62 | ~0.42 |
 
 Green-to-red within two points of the fabric. Skin blue-to-red 0.43 (natural) against 0.34 (orange cast) when gamma was pushed too far — the setting was backed off until skin read correctly, then verified against the photo.
+
+### Calibration against the hardware capture (December 2026)
+
+Reference: the 60 fps capture of section 6 (`2026-11-02_22-01-35.mkv`). 36 frames of the Disc A intro, Wrestler Select and the BIOS screen were matched to an emulator run with `pcfx.chroma_gain 1.0` and `pcfx.gamma 1.0` (correlation 0.95 to 0.999), and 18,428 flat 8x8 patches were compared in YCbCr.
+
+The capture chain's own levels were taken out first. Black sits at 30 and white at 214 (luma gain 0.72). Chroma gain measures 0.886 against the standard decoder gain of 224/255 = 0.878. Chroma gain and gamma were then searched together through the build's own pipeline (BT.601 matrix times chroma gain, clamp, gamma table on each channel), with each 16-level luma band weighted equally.
+
+| content | chroma_gain | gamma |
+|---|---|---|
+| Disc A intro and Wrestler Select (video) | 0.92 to 0.93 | 0.95 to 0.96 |
+| BIOS screen (graphics) | 0.99 | not measurable, light colours only |
+| all content, bands weighted equally | 0.93 | 0.96 |
+
+Hue agrees within 1.1 degrees. The defaults are chroma_gain 0.93 and gamma 0.96, replacing 0.96 and 0.97, which were set by eye with the NTSC filter in the picture.
+
+Limits: the chroma figure assumes the capture card's saturation control was at its default. If the card's chroma gain followed its luma gain instead, the fit gives 1.09. The title screen's menu graphics sit about 10 luma levels from the capture, which neither setting changes.
 
 ### Verify it yourself
 
@@ -168,45 +184,50 @@ Open `king.cpp`, find `RebuildUVLUT`, read the four coefficients, and compare th
 
 ---
 
-## 3. NTSC signal simulation — `king.cpp` + `ntsc/`
+## 3. RAVU edge-directed upscale (`drivers/shader.cpp`)
 
 ### The symptom
 
-240p content on a modern display shows hard diagonal edges as a staircase. Worst case: long black hair against a light background. A CRT handles it beautifully; an LCD does not.
+240p content on a modern display shows diagonal and curved edges as a staircase. The worst case is long black hair against a light background, such as Manami Toyota's headshot on Wrestler Select. Each of the 240 lines becomes a flat band several screen pixels tall, and the edge moves sideways by a pixel or more from one line to the next.
 
-### Why scalers cannot fix it
+### The earlier approach, removed
 
-The stepping is in the source pixels — it is the same data a real PC-FX sends to a CRT; the CRT makes it look better on the way out. Interpolation can only average between existing pixels. It cannot reconstruct the intermediate values an analog signal actually carried.
+Until December 2026 this build carried blargg's `snes_ntsc` filter. It works along each line only, so it softened each horizontal transition and left the vertical steps of shallow edges in place. At 5x they stayed visible on Toyota's crown and shoulders. It also ran on the CPU: with frame skipping off, a two-core machine drawing OpenGL in software emulated 3,336 frames in 60 s with the filter and 3,586 without it. The filter, its library and its nine `pcfx.ntsc` settings are removed.
 
-hq2x, SABR and the 2xsai family are worse than useless here. They analyse edges and synthesise new pixels, which suits hand-drawn sprite art. PC-FX FMV is downsampled video and was never meant to be seen as discrete pixels.
+### What replaces it
 
-### What does fix it
+RAVU r2 by bjin ([mpv-prescalers](https://github.com/bjin/mpv-prescalers), LGPL-3.0-or-later), a 2x prescaler modelled on Google's RAISR. For each new pixel it measures the direction, strength and coherence of the luma gradient over a 4x4 window, picks one of 648 filters trained on real images, and takes a weighted sum of the neighbouring source pixels. It makes no pixel-match decisions and draws no shapes, which is how the rule-based pixel-art scalers (Eagle, 2xSaI, hq2x, xBR, SABR) distort text and video. Flat and noisy areas get an ordinary smooth filter.
 
-blargg's `snes_ntsc` (LGPL) recreates the analog bandwidth limiting and chroma bleed of a real composite or S-Video path. A hard black-to-white edge comes out as a genuine gradient with real intermediate values — the steps are **filled in**, not blurred.
+The passes run in Mednafen's OpenGL driver:
 
-Measured on a hair edge, steepest single-pixel luma jump:
+- passes 1 to 3 compute the three in-between positions of a 2x upscale into off-screen textures
+- pass 4 interleaves them with the source pixels into the 2x picture
+- a Catmull-Rom bicubic scales the 2x picture to the window and corrects RAVU's half-pixel offset
 
-| | jump | mean slope |
-|---|---|---|
-| unfiltered | 140.0 | 7.52 |
-| S-Video, defaults | 67.0 | 7.82 |
-| S-Video, sharpness/resolution −1 | 31.0 | 4.65 |
+The weight table is stored as 16-bit fixed point split across two RGBA8 texture columns, so no floating-point texture support is needed. The largest quantisation error is 6.3e-6. `shader_ravu.inc` is generated from the mpv shader by `tools/genravu.py`.
 
-Mean slope at defaults is essentially unchanged from unfiltered, so overall detail survives while the steepest edges are more than halved.
+### Requirements and fallback
 
-### How it is wired in
+GLSL 1.10 and framebuffer objects (OpenGL 3.0, `GL_ARB_framebuffer_object` or `GL_EXT_framebuffer_object`). Without framebuffer objects Mednafen reports it and reverts to the software video driver. The software driver runs no shaders and shows the picture unscaled by RAVU.
 
-Input is the core's RGB888 line, reduced to RGB16 (rounded, not truncated — a bare mask biases the whole picture darker by about 1%). Output is 32-bit straight back into the surface. Geometry: 3 pixels in, 7 out, so 256 becomes 602; the PC-FX framebuffer is already 1024 wide so nothing reallocates. Only the 256-wide mode is filtered.
+### Measurements
 
-Five modes — `off`, `svideo`, `composite`, `rgb`, `monochrome` — and six tuning values. The tuning values are **offsets from the chosen preset**, so 0.0 means "use the preset as its author intended." (An earlier revision assigned them instead, which clobbered S-Video's own sharpness and switched its fringing back on. Fixed.)
+| test | result |
+|---|---|
+| 2x output against libplacebo running the original mpv shader, Toyota on Wrestler Select | mean difference 0.2 of 255; the 0.08% of pixels more than 2 levels apart are the animated name-bar markers and 8-bit rounding of the in-between passes |
+| Mesa limited to OpenGL 2.1, GLSL 1.10 and `GL_EXT_framebuffer_object` | picture identical to OpenGL 4.5 |
+| Framebuffer objects disabled | reverts to the software driver with the message above |
+| Emulation speed, frame skipping off, OpenGL drawn in software on two CPU cores, 60 s | 3,586 frames with RAVU, 3,586 with no shader |
 
-An edge gate decides where the filter applies. It measures luma contrast across five source pixels. Below `pcfx.ntsc.edge_lo` (default 14) a pixel gets no edge reconstruction, so the console's own gradient steps are not sharpened into visible bands. At or above `pcfx.ntsc.edge_hi` (default 44) the filter applies in full, and between the two it fades in. Setting both to 0 filters every pixel.
+Played on the final build with RAVU at 5x: Queen of Queens Disc A (Wrestler Select, menus, Asuka's tips with Hokuto's tope con hilo and northern lights bomb, no confetti bar on any frame) and Disc B (title, Scenario Mode intro with no grey blocks, scenario Wrestler Select), Zenki FX (opening, title, story, character select, gameplay), Far East of Eden (intro, title, player select, fights) and Battle Heat (intro, fights).
 
-Each line is padded with its own first and last pixels rather than the library's black, so the picture edges do not darken.
+### Settings
+
+`pcfx.shader ravu` is the PC-FX default. A cfg written by an earlier build holds `pcfx.shader none`. Change that line or delete it. Its `pcfx.ntsc` lines are ignored.
 
 ### Verify it yourself
 
-Set `pcfx.ntsc rgb` and look at any long-haired wrestler on the select screen. Then set it `off`. The difference is not subtle.
+Open Wrestler Select at 5x with `pcfx.shader none`, then with `pcfx.shader ravu`, and compare the crown of Manami Toyota's hair.
 
 ---
 
@@ -513,17 +534,9 @@ Tests 10 (LFO), 11 (ADPCM), 19 (RAINBOW hold through DMA), the picture of test 0
 All in `mednafen.cfg`, no rebuild needed:
 
 ```
-pcfx.chroma_gain       0.5–2.0    colour purity, 1.0 = plain BT.601, default 0.96
-pcfx.gamma             0.5–2.0    midtone depth, 1.0 = off, default 0.97
-pcfx.ntsc              off | svideo | composite | rgb | monochrome
-pcfx.ntsc.sharpness   -2.0–2.0    offset from preset; lower softens edges, default -0.20
-pcfx.ntsc.resolution  -2.0–2.0    offset; lowering softens detail, raising above 0 does nothing, default -0.25
-pcfx.ntsc.brightness  -1.0–1.0    offset; the filter costs ~5%, default 0.05 compensates
-pcfx.ntsc.contrast    -1.0–1.0    offset
-pcfx.ntsc.bleed       -2.0–2.0    offset
-pcfx.ntsc.fringing    -2.0–2.0    offset
-pcfx.ntsc.edge_lo      0–255      edge gate, no filtering below this contrast, default 14
-pcfx.ntsc.edge_hi      0–255      edge gate, full filtering from this contrast, default 44
+pcfx.chroma_gain       0.5–2.0    colour purity, 1.0 = plain BT.601, default 0.93 (fitted to hardware, section 2)
+pcfx.gamma             0.5–2.0    midtone depth, 1.0 = off, default 0.96 (fitted to hardware, section 2)
+pcfx.shader            ravu       PC-FX default (section 3); none, or any other Mednafen shader
 ```
 
 Drive, CPU, video and sound timing (sections 6 to 10). Defaults are the calibrated values:
@@ -575,21 +588,7 @@ An older cfg may still hold `pcfx.cd_seek_scale 0.5` or `0.6`, `pcfx.vdc_data_wr
 
 Test logs, set in the environment rather than the cfg: `PCFX_DRIVE_LOG=1` prints one line per drive command, reset and read (seek, reset delay, spin-up and idle time charged); `PCFX_LUMA_LOG=1` prints the mean brightness of each frame; `PCFX_PLANE_LOG=1` prints the KING microprogram, RAINBOW and bank state on each change. All three print to standard error.
 
-Any NTSC mode other than `off` widens output from 256 to 602 pixels, so reduce `pcfx.xscale` to suit.
-
-Settled values for an S-Video → RetroTink 2x → CRT reference:
-
-```
-pcfx.ntsc rgb
-pcfx.ntsc.sharpness -0.20
-pcfx.ntsc.resolution -0.25
-pcfx.ntsc.brightness 0.05
-pcfx.gamma 0.97
-pcfx.chroma_gain 0.96
-pcfx.scanlines 0
-```
-
-`rgb` rather than `svideo` because the RetroTink separates luma and chroma digitally, so the composite artifacts `svideo` simulates never occur in that chain. Scanlines off because a line-doubler fills every line.
+A cfg written by a build before December 2026 holds `pcfx.shader none`, `pcfx.chroma_gain 0.96`, `pcfx.gamma 0.97` and the `pcfx.ntsc` lines. Set the first three to the values above, or delete them so the defaults apply. The `pcfx.ntsc` lines are ignored.
 
 **Two warnings.** Mednafen writes every setting back to the cfg on exit, including command-line flags — there is no temporary override. And an unset setting is stored as `name ` with a trailing space that *is* the value separator; stripping trailing whitespace globally makes thousands of lines unparseable.
 
@@ -598,11 +597,10 @@ pcfx.scanlines 0
 ## Files changed
 
 ```
-mednafen/src/pcfx/king.cpp            colour matrix, gamma, NTSC hook, KRAM write cost
+mednafen/src/pcfx/king.cpp            colour matrix, gamma, KRAM write cost
 mednafen/src/pcfx/king.h              KRAM write cost
 mednafen/src/pcfx/pcfx.cpp            setting registrations
 mednafen/src/pcfx/rainbow.cpp         confetti repair, grey block fix
-mednafen/src/pcfx/ntsc/               snes_ntsc (LGPL, Shay Green)
 mednafen/src/pcfx/timer.cpp           timer zero flag
 mednafen/src/pcfx/io-handler.inc      KRAM and VDC write costs
 mednafen/src/pcfx/mem-handler.inc     KRAM write cost
@@ -611,6 +609,12 @@ mednafen/src/hw_cpu/v810/v810_cpu.cpp, v810_cpu.h, v810_oploop.inc
                                       V810 flag-use stall, MUL and DIV clocks (PC-FX only)
 mednafen/src/hw_video/huc6270/vdc.cpp, vdc.h
                                       sprite limits from the line's timing (PC-FX only)
+mednafen/src/drivers/shader.cpp, shader.h, shader_ravu.inc
+                                      RAVU passes and weight table (section 3)
+mednafen/src/drivers/opengl.cpp, opengl.h
+                                      framebuffer objects, pass hook after the frame upload
+mednafen/src/drivers/video.cpp        "ravu" shader choice, PC-FX default
+tools/genravu.py                      generates shader_ravu.inc from the mpv shader
 ```
 
 Section 8 also changes `pcfx.cpp` (work RAM cost, VRAM write pace), `mem-handler.inc` (BIOS ROM cost), `io-handler.inc` (HuC6261 read cost) and `king.cpp` (field flag).
@@ -619,7 +623,7 @@ Section 9 changes `pcfx.cpp`, `io-handler.inc` and `mem-handler.inc` (VRAM read 
 
 Section 10 changes `hw_cpu/v810/v810_cpu.cpp`, `v810_cpu.h` and `v810_oploop.inc` (floating point, MOVBSU, interrupt entry, off unless the PC-FX sets them), `huc6270/vdc.cpp` and `vdc.h` (sprite limit from the line's timing), `king.cpp` and `king.h` (line length for the sprite limit, KING status bit 14, the drive's clock at a bus reset), `cdrom/scsicd.cpp` (unit attention, read-ahead, backward seek table, PC-FX only), `soundbox.cpp` (PSG level) and `pcfx.cpp` (settings).
 
-Everything else is stock. `snes_ntsc` is `#include`d into `king.cpp` rather than compiled separately, so **no build-system change is needed** — the CI runs `configure` and `make` without `autoreconf`, and a `Makefile.am` edit would be silently ignored.
+Everything else is stock. `shader_ravu.inc` is `#include`d into `shader.cpp` rather than compiled separately, so **no build-system change is needed**. The CI runs `configure` and `make` without `autoreconf`, and a `Makefile.am` edit would be silently ignored.
 
 Build exactly as upstream: see `README_linux_compile.md`, `README_Windows_compile.md`, `README_macOS_compile.md`. `build_windows.sh` cross-compiles the Windows binary on Linux using the same Fedora container recipe the CI uses.
 
@@ -653,6 +657,6 @@ Recorded so nobody re-treads it.
 
 ## Licence
 
-Mednafen is GPL-2, © Mednafen Team. `snes_ntsc` is LGPL, © 2006-2007 Shay Green. The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify.
+Mednafen is GPL-2, © Mednafen Team. RAVU (`shader_ravu.inc`, generated from `ravu-r2-rgb.hook` in bjin's [mpv-prescalers](https://github.com/bjin/mpv-prescalers)) is LGPL-3.0-or-later (text in `mednafen/src/drivers/LICENSE_RAVU_LGPL-3.0.txt`). The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify.
 
 — Paul Daniel

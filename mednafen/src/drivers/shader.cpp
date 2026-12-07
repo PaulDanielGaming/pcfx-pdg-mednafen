@@ -106,6 +106,86 @@ static std::string MakeProgIpolate(unsigned ipolate_axis)	// X & 1, Y & 2, sharp
 #include "shader_scale2x.inc"
 #include "shader_sabr.inc"
 
+//
+// RAVU r2 (bjin/mpv-prescalers, LGPL-3.0-or-later), an edge-directed 2x prescaler built on
+// RAISR-style learned filters.  shader_ravu.inc holds passes 1 to 3 and the weight table.
+// Every pass renders one output texel per fragment and addresses texels from gl_FragCoord, so
+// texture rows map one-to-one onto framebuffer rows and no vertex texture coordinates are used.
+//
+#include "shader_ravu.inc"
+
+// Pass 4: interleaves the source with the three in-between results into the 2x picture.
+// Texel (2i, 2j) is the source pixel, (2i+1, 2j) the value half a pixel to its right,
+// (2i, 2j+1) half a pixel below and (2i+1, 2j+1) half a pixel diagonally.  As in the mpv
+// original, the result sits half a 2x texel ahead of a centred 2x picture; the final pass
+// compensates.
+static const char* const fragRAVU_Interleave = "\n\
+uniform sampler2D Src;\n\
+uniform sampler2D Int11;\n\
+uniform sampler2D Int10;\n\
+uniform sampler2D Int01;\n\
+uniform vec2 SrcTexSize;\n\
+uniform vec2 IntTexSize;\n\
+void main(void)\n\
+{\n\
+ vec2 o = floor(gl_FragCoord.xy);\n\
+ vec2 i = floor(o * 0.5);\n\
+ vec2 f = o - i * 2.0;\n\
+ vec4 c;\n\
+ if(f.x < 0.5)\n\
+ {\n\
+  if(f.y < 0.5)\n\
+   c = texture2D(Src, (i + vec2(0.5)) / SrcTexSize);\n\
+  else\n\
+   c = texture2D(Int01, (i + vec2(0.5)) / IntTexSize);\n\
+ }\n\
+ else\n\
+ {\n\
+  if(f.y < 0.5)\n\
+   c = texture2D(Int10, (i + vec2(0.5)) / IntTexSize);\n\
+  else\n\
+   c = texture2D(Int11, (i + vec2(0.5)) / IntTexSize);\n\
+ }\n\
+ gl_FragColor = c;\n\
+}\n";
+
+// Final pass: Catmull-Rom bicubic from the 2x picture to the window.  The -1.0 is the usual
+// -0.5 to texel-centre space plus the -0.5 RAVU offset described above.
+static const char* const fragRAVU_Final = "\n\
+uniform sampler2D Tex0;\n\
+uniform vec2 TexSize;\n\
+uniform vec2 UsedSize;\n\
+vec4 T(vec2 p)\n\
+{\n\
+ p = clamp(p, vec2(0.0), UsedSize - vec2(1.0));\n\
+ return texture2D(Tex0, (p + vec2(0.5)) / TexSize);\n\
+}\n\
+void main(void)\n\
+{\n\
+ vec2 p = gl_TexCoord[0].xy * TexSize - vec2(1.0);\n\
+ vec2 i = floor(p);\n\
+ vec2 f = p - i;\n\
+ vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));\n\
+ vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);\n\
+ vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));\n\
+ vec2 w3 = f * f * (-0.5 + 0.5 * f);\n\
+ vec4 r0 = T(i + vec2(-1.0, -1.0)) * w0.x + T(i + vec2(0.0, -1.0)) * w1.x + T(i + vec2(1.0, -1.0)) * w2.x + T(i + vec2(2.0, -1.0)) * w3.x;\n\
+ vec4 r1 = T(i + vec2(-1.0,  0.0)) * w0.x + T(i + vec2(0.0,  0.0)) * w1.x + T(i + vec2(1.0,  0.0)) * w2.x + T(i + vec2(2.0,  0.0)) * w3.x;\n\
+ vec4 r2 = T(i + vec2(-1.0,  1.0)) * w0.x + T(i + vec2(0.0,  1.0)) * w1.x + T(i + vec2(1.0,  1.0)) * w2.x + T(i + vec2(2.0,  1.0)) * w3.x;\n\
+ vec4 r3 = T(i + vec2(-1.0,  2.0)) * w0.x + T(i + vec2(0.0,  2.0)) * w1.x + T(i + vec2(1.0,  2.0)) * w2.x + T(i + vec2(2.0,  2.0)) * w3.x;\n\
+ gl_FragColor = clamp(r0 * w0.y + r1 * w1.y + r2 * w2.y + r3 * w3.y, 0.0, 1.0);\n\
+}\n";
+
+static unsigned RAVU_Pow2(unsigned v)
+{
+ unsigned r = 1;
+
+ while(r < v)
+  r <<= 1;
+
+ return r;
+}
+
 static std::string BuildGoat(const bool slen)
 {
  std::string ret;
@@ -227,6 +307,8 @@ void OpenGL_Blitter_Shader::Cleanup(void)
 {
         oblt->p_glUseProgramObjectARB(0);
 
+	RAVU_Cleanup();
+
 	for(unsigned i = 0; i < CSP_COUNT; i++)
 	{
 	 if(CSP[i].p_valid)
@@ -254,6 +336,13 @@ OpenGL_Blitter_Shader::OpenGL_Blitter_Shader(OpenGL_Blitter *in_oblt, ShaderType
 	OurType = shader_type;
 
 	memset(&CSP, 0, sizeof(CSP));
+
+	RAVU_FBO = 0;
+	for(unsigned i = 0; i < RAVU_TEX_COUNT; i++)
+	 RAVU_Tex[i] = 0;
+	RAVU_LutTexID = 0;
+	RAVU_IntTW = RAVU_IntTH = 0;
+	RAVU_OutTW = RAVU_OutTH = 0;
 
 	try
 	{
@@ -284,6 +373,15 @@ OpenGL_Blitter_Shader::OpenGL_Blitter_Shader(OpenGL_Blitter *in_oblt, ShaderType
 		}
 		break;
 
+	  case SHADER_RAVU:
+		CompileShader(CSP[0], vertexProg, fragRAVU_Pass1);
+		CompileShader(CSP[1], vertexProg, fragRAVU_Pass2);
+		CompileShader(CSP[2], vertexProg, fragRAVU_Pass3);
+		CompileShader(CSP[3], vertexProg, fragRAVU_Interleave);
+		CompileShader(CSP[4], vertexProg, fragRAVU_Final);
+		RAVU_Init();
+		break;
+
 	  default:
 		for(unsigned i = 0; i < 8; i++)
 		{
@@ -301,7 +399,7 @@ OpenGL_Blitter_Shader::OpenGL_Blitter_Shader(OpenGL_Blitter *in_oblt, ShaderType
 
 bool OpenGL_Blitter_Shader::ShaderNeedsBTIP(void)
 {
- if(OurType != SHADER_SCALE2X && OurType != SHADER_SABR)
+ if(OurType != SHADER_SCALE2X && OurType != SHADER_SABR && OurType != SHADER_RAVU)
   return(true);
 
  return(false);
@@ -477,6 +575,10 @@ void OpenGL_Blitter_Shader::ShaderBegin(const int gl_screen_w, const int gl_scre
 	 if(rotated != GoatMaskLastRot)
 	  UpdateGoatMask(rotated);
 	}
+	else if(OurType == SHADER_RAVU)
+	{
+	 // Nothing to set up yet; RunPrePasses() runs after the frame upload and selects the final program.
+	}
 	else
 	{
 	 unsigned csi;
@@ -584,6 +686,196 @@ void OpenGL_Blitter_Shader::ShaderEnd(void)
 {
 	oblt->p_glUseProgramObjectARB(0);
 	oblt->p_glDisable(GL_FRAGMENT_PROGRAM_ARB);
+}
+
+void OpenGL_Blitter_Shader::RAVU_Init(void)
+{
+ // Weight table: 4 x RAVU_LutTexH RGBA8, nearest filtering, on its own texture name.
+ MDFN_GL_TRY(oblt->p_glGenTextures(1, &RAVU_LutTexID));
+ oblt->p_glBindTexture(GL_TEXTURE_2D, RAVU_LutTexID);
+ oblt->p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+ oblt->p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+ oblt->p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+ oblt->p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+ oblt->p_glPixelStorei(GL_UNPACK_ROW_LENGTH, RAVU_LutTexW);
+ oblt->p_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+ MDFN_GL_TRY(oblt->p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, RAVU_LutTexW, RAVU_LutTexH, 0, GL_RGBA, GL_UNSIGNED_BYTE, RAVU_LutTex));
+ oblt->p_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+
+ MDFN_GL_TRY(oblt->p_glGenTextures(RAVU_TEX_COUNT, RAVU_Tex));
+ for(unsigned i = 0; i < RAVU_TEX_COUNT; i++)
+ {
+  oblt->p_glBindTexture(GL_TEXTURE_2D, RAVU_Tex[i]);
+  oblt->p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  oblt->p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  oblt->p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  oblt->p_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+ }
+
+ MDFN_GL_TRY(oblt->p_glGenFramebuffers(1, &RAVU_FBO));
+
+ // Confirm an RGBA8 texture can be rendered to before the first frame depends on it.
+ oblt->p_glBindTexture(GL_TEXTURE_2D, RAVU_Tex[RAVU_2X]);
+ MDFN_GL_TRY(oblt->p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL));
+ oblt->p_glBindFramebuffer(GL_FRAMEBUFFER, RAVU_FBO);
+ oblt->p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, RAVU_Tex[RAVU_2X], 0);
+ const GLenum status = oblt->p_glCheckFramebufferStatus(GL_FRAMEBUFFER);
+ oblt->p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+ oblt->p_glBindTexture(GL_TEXTURE_2D, oblt->textures[0]);
+
+ if(status != GL_FRAMEBUFFER_COMPLETE)
+  throw MDFN_Error(0, _("The \"ravu\" shader could not set up an off-screen render target (framebuffer status 0x%04x)."), (unsigned)status);
+}
+
+void OpenGL_Blitter_Shader::RAVU_Cleanup(void)
+{
+ if(RAVU_FBO)
+ {
+  oblt->p_glDeleteFramebuffers(1, &RAVU_FBO);
+  RAVU_FBO = 0;
+ }
+
+ for(unsigned i = 0; i < RAVU_TEX_COUNT; i++)
+ {
+  if(RAVU_Tex[i])
+  {
+   oblt->p_glDeleteTextures(1, &RAVU_Tex[i]);
+   RAVU_Tex[i] = 0;
+  }
+ }
+
+ if(RAVU_LutTexID)
+ {
+  oblt->p_glDeleteTextures(1, &RAVU_LutTexID);
+  RAVU_LutTexID = 0;
+ }
+
+ RAVU_IntTW = RAVU_IntTH = 0;
+ RAVU_OutTW = RAVU_OutTH = 0;
+}
+
+// Renders the active program into target_tex over its first w x h texels, with gl_FragCoord
+// equal to the target texel position.
+void OpenGL_Blitter_Shader::RAVU_DrawTarget(GLuint target_tex, unsigned w, unsigned h)
+{
+ oblt->p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target_tex, 0);
+ oblt->p_glViewport(0, 0, w, h);
+ oblt->p_glLoadIdentity();
+ oblt->p_glOrtho(0, w, 0, h, -1.0, 1.0);
+
+ oblt->p_glBegin(GL_QUADS);
+ oblt->p_glVertex2f(0, 0);
+ oblt->p_glVertex2f(w, 0);
+ oblt->p_glVertex2f(w, h);
+ oblt->p_glVertex2f(0, h);
+ oblt->p_glEnd();
+}
+
+void OpenGL_Blitter_Shader::RunPrePasses(GLuint src_tex, unsigned w, unsigned h, unsigned tw, unsigned th, unsigned* out_w, unsigned* out_h, unsigned* out_tw, unsigned* out_th)
+{
+ const unsigned itw = RAVU_Pow2(w);
+ const unsigned ith = RAVU_Pow2(h);
+ const unsigned otw = RAVU_Pow2(w * 2);
+ const unsigned oth = RAVU_Pow2(h * 2);
+
+ if(itw != RAVU_IntTW || ith != RAVU_IntTH)
+ {
+  for(unsigned i = RAVU_INT11; i <= RAVU_INT01; i++)
+  {
+   oblt->p_glBindTexture(GL_TEXTURE_2D, RAVU_Tex[i]);
+   oblt->p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, itw, ith, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+  }
+  RAVU_IntTW = itw;
+  RAVU_IntTH = ith;
+ }
+
+ if(otw != RAVU_OutTW || oth != RAVU_OutTH)
+ {
+  oblt->p_glBindTexture(GL_TEXTURE_2D, RAVU_Tex[RAVU_2X]);
+  oblt->p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, otw, oth, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+  RAVU_OutTW = otw;
+  RAVU_OutTH = oth;
+ }
+
+ oblt->p_glMatrixMode(GL_MODELVIEW);
+ oblt->p_glPushMatrix();
+ oblt->p_glBindFramebuffer(GL_FRAMEBUFFER, RAVU_FBO);
+
+ // Unit 0: source frame.  Unit 1: weight table.  Units 2 to 4: in-between results.
+ oblt->p_glActiveTextureARB(GL_TEXTURE0_ARB);
+ oblt->p_glBindTexture(GL_TEXTURE_2D, src_tex);
+ oblt->p_glActiveTextureARB(GL_TEXTURE1_ARB);
+ oblt->p_glBindTexture(GL_TEXTURE_2D, RAVU_LutTexID);
+
+ // Passes 1 to 3.  Pass 1 writes Int11, so nothing is bound on unit 2 while it runs.
+ for(unsigned pass = 0; pass < 3; pass++)
+ {
+  const GLhandleARB p = CSP[pass].p;
+
+  oblt->p_glActiveTextureARB(GL_TEXTURE2_ARB);
+  oblt->p_glBindTexture(GL_TEXTURE_2D, pass ? RAVU_Tex[RAVU_INT11] : 0);
+
+  oblt->p_glUseProgramObjectARB(p);
+  oblt->p_glUniform1iARB(oblt->p_glGetUniformLocationARB(p, "Src"), 0);
+  oblt->p_glUniform1iARB(oblt->p_glGetUniformLocationARB(p, "Lut"), 1);
+  oblt->p_glUniform1iARB(oblt->p_glGetUniformLocationARB(p, "Int11"), 2);
+  oblt->p_glUniform2fARB(oblt->p_glGetUniformLocationARB(p, "SrcTexSize"), tw, th);
+  oblt->p_glUniform2fARB(oblt->p_glGetUniformLocationARB(p, "SrcSize"), w, h);
+  oblt->p_glUniform2fARB(oblt->p_glGetUniformLocationARB(p, "IntTexSize"), itw, ith);
+  oblt->p_glUniform1fARB(oblt->p_glGetUniformLocationARB(p, "LutMin"), RAVU_LutMin);
+  oblt->p_glUniform1fARB(oblt->p_glGetUniformLocationARB(p, "LutRange"), RAVU_LutRange);
+
+  RAVU_DrawTarget(RAVU_Tex[RAVU_INT11 + pass], w, h);
+ }
+
+ // Pass 4: interleave into the 2x texture.
+ {
+  const GLhandleARB p = CSP[3].p;
+
+  oblt->p_glActiveTextureARB(GL_TEXTURE2_ARB);
+  oblt->p_glBindTexture(GL_TEXTURE_2D, RAVU_Tex[RAVU_INT11]);
+  oblt->p_glActiveTextureARB(GL_TEXTURE3_ARB);
+  oblt->p_glBindTexture(GL_TEXTURE_2D, RAVU_Tex[RAVU_INT10]);
+  oblt->p_glActiveTextureARB(GL_TEXTURE4_ARB);
+  oblt->p_glBindTexture(GL_TEXTURE_2D, RAVU_Tex[RAVU_INT01]);
+
+  oblt->p_glUseProgramObjectARB(p);
+  oblt->p_glUniform1iARB(oblt->p_glGetUniformLocationARB(p, "Src"), 0);
+  oblt->p_glUniform1iARB(oblt->p_glGetUniformLocationARB(p, "Int11"), 2);
+  oblt->p_glUniform1iARB(oblt->p_glGetUniformLocationARB(p, "Int10"), 3);
+  oblt->p_glUniform1iARB(oblt->p_glGetUniformLocationARB(p, "Int01"), 4);
+  oblt->p_glUniform2fARB(oblt->p_glGetUniformLocationARB(p, "SrcTexSize"), tw, th);
+  oblt->p_glUniform2fARB(oblt->p_glGetUniformLocationARB(p, "IntTexSize"), itw, ith);
+
+  RAVU_DrawTarget(RAVU_Tex[RAVU_2X], w * 2, h * 2);
+ }
+
+ // Back to the window.
+ oblt->p_glBindFramebuffer(GL_FRAMEBUFFER, 0);
+ oblt->p_glViewport(0, 0, oblt->gl_screen_w, oblt->gl_screen_h);
+ oblt->p_glPopMatrix();
+
+ for(unsigned unit = 4; unit >= 1; unit--)
+ {
+  oblt->p_glActiveTextureARB(GL_TEXTURE0_ARB + unit);
+  oblt->p_glBindTexture(GL_TEXTURE_2D, 0);
+ }
+ oblt->p_glActiveTextureARB(GL_TEXTURE0_ARB);
+ oblt->p_glBindTexture(GL_TEXTURE_2D, RAVU_Tex[RAVU_2X]);
+
+ {
+  const GLhandleARB p = CSP[4].p;
+
+  oblt->p_glUseProgramObjectARB(p);
+  oblt->p_glUniform1iARB(oblt->p_glGetUniformLocationARB(p, "Tex0"), 0);
+  oblt->p_glUniform2fARB(oblt->p_glGetUniformLocationARB(p, "TexSize"), otw, oth);
+  oblt->p_glUniform2fARB(oblt->p_glGetUniformLocationARB(p, "UsedSize"), w * 2, h * 2);
+ }
+
+ *out_w = w * 2;
+ *out_h = h * 2;
+ *out_tw = otw;
+ *out_th = oth;
 }
 
 OpenGL_Blitter_Shader::~OpenGL_Blitter_Shader()
