@@ -237,7 +237,27 @@ How they run:
 
 - `tools/gencrt.py` cross-compiles every pass from slang to GLSL 1.30 with [librashader](https://github.com/SnowflakePowered/librashader) 0.12.1 and writes `shader_crt_data.inc`, which holds the shaders, each preset's pass settings, its parameter values and its lookup textures, zlib-compressed (357 KB in the executable). Nothing is loaded from disk at run time.
 - `shader_crt.inc` runs a preset the way librashader does: per-pass scale (source, viewport, absolute, original), nearest or linear sampling, wrap mode, 8-bit or half-float targets, mipmapped inputs, feedback textures, frame history, aliases, lookup textures and the standard uniforms (`MVP`, `SourceSize`, `OriginalSize`, `OutputSize`, `FrameCount` and others). The last pass draws straight into the window.
-- The presets use their authors' default parameters. `crt_guest_ntsc` sets `cust_artifacting` and `cust_fringing` to 0, which removes the composite-only artifacts as an S-Video connection does.
+- The presets use their authors' parameters except where the calibration below changes them. `crt_guest_ntsc` also sets `cust_artifacting` and `cust_fringing` to 0, which removes the composite-only artifacts as an S-Video connection does.
+
+### CRT preset calibration against the hardware capture (December 2026)
+
+The presets' own defaults darken the picture: on a flat field, white comes out at 224 to 243 of 255 because the scanline gaps and the mask remove light. The build's defaults for each preset are recalibrated so the picture carries the same light as the hardware-fitted picture of section 2, while the scanline and mask pattern stays the author's.
+
+- **Brightness and gamma.** Each preset renders 57 flat colours (17 greys, primaries and secondaries, skin tones and colours sampled from the hardware-matched patches) at 5.625 x 5 per PC-FX pixel. The linear-light average of each field is compared with the input colour in CIELAB, and the brightness and output-gamma parameters are fitted by Nelder-Mead to the smallest mean difference.
+- **Horizontal sharpness.** The console's edges were measured on the BIOS menu in the capture: 39 to 45 hard vertical edges, a 10-90% rise of 0.85 PC-FX pixel and a mean profile with a 2% overshoot. Each preset's horizontal sharpness parameters were fitted to that profile. A fitted value replaces the author's only where it brings the profile at least 10% closer; that held for `crt_guest_ntsc` alone.
+- **Against the capture.** Flat 4x4 patches of the BIOS menu (2,462 of them) are compared with the same areas of the capture, in CIELAB after the capture chain's levels (black 30, white 214) are removed. The plain picture scores 6.9; the rest of that difference is the emulator's own, chiefly the VDC graphics sitting about 10 luma levels from the capture (section 2).
+
+| preset | calibrated defaults | flat-field difference, author → calibrated | against the capture, author → calibrated | edge rise (hardware 0.85) |
+|---|---|---|---|---|
+| `crt_guest_ntsc` | `brightboost` 0.82, `brightboost1` 1.74, `gamma_out` 2.35, `HSHARPNESS` 1.11, `S_SHARP` 1.46 | 5.30 → 1.05 | 13.4 → 7.8 | 1.15 → 1.11 |
+| `crt_guest` | `brightboost` 1.07, `brightboost1` 1.88, `gamma_out` 2.72 | 5.50 → 1.03 | 14.0 → 7.2 | 1.26 → 1.20 |
+| `crt_guest_hd` | `brightboost` 0.84, `brightboost1` 1.57, `gamma_out` 2.10 | 4.32 → 0.97 | 12.4 → 7.5 | 0.84 → 0.83 |
+| `crt_easymode` | `BRIGHT_BOOST` 1.29, `GAMMA_OUTPUT` 2.01 | 6.17 → 0.95 | 9.9 → 7.7 | 0.69 → 0.71 |
+| `crt_beans` | `MaxSpotSize` 1.0 | 4.42 → 2.44 | 9.7 → 7.5 | 0.73 → 0.79 |
+
+`crt_beans` has no brightness control; letting the beam fill the line at full brightness (`MaxSpotSize` 1.0, the top of its range) is the nearest it comes. Edge rise and both differences are in PC-FX pixels and CIELAB units; a difference of about 2 is the smallest a viewer notices side by side.
+
+Each preset also takes overrides from `pcfx.shader.<preset>.params`, for example `pcfx.shader.crt_easymode.params BRIGHT_BOOST=1.20,GAMMA_OUTPUT=1.80`. Names are the preset's own parameter names (listed in `shader_crt_data.inc`). A name the preset lacks, or a value that is not a number, is reported and skipped. An empty setting keeps the calibrated defaults.
 
 ### Requirements and fallback, CRT presets
 
@@ -247,12 +267,13 @@ OpenGL 3.0 (GLSL 1.30, half-float render targets, `glGenerateMipmap`). On an old
 
 | test | result |
 |---|---|
-| Each preset in the emulator against librashader 0.12.1 (wgpu) rendering the same BIOS-menu frame at 1620x1160 | mean difference of 255: `crt_easymode` 0.001, `crt_guest` 0.006, `crt_guest_hd` 0.010, `crt_guest_ntsc` 0.023, `crt_beans` 0.33; largest single difference 12 |
+| Each preset in the emulator, with its calibrated defaults, against librashader 0.12.1 (wgpu) rendering the same BIOS-menu frame with the same parameters at 1620x1160 | mean difference of 255: `crt_easymode` 0.001, `crt_guest` 0.008, `crt_guest_hd` 0.012, `crt_guest_ntsc` 0.031, `crt_beans` 0.34; largest single difference 14 |
 | Mesa limited to OpenGL 2.1 | reverts to the software driver with the message above |
+| `pcfx.shader.crt_easymode.params BRIGHT_BOOST=1.0,GAMMA_OUTPUT=2.2,BOGUS=3,MASK_STRENGTH` | the two valid pairs applied (picture matches librashader with the same values, largest difference 1); the other two reported and skipped |
 | OpenGL drawn in software on two CPU cores | `crt_easymode` keeps full speed at 1620x1160; the 12- and 19-pass presets need a graphics processor for full speed |
 | Executable size | 0.9 MB larger (357 KB of compressed shader data) |
 
-Played on the final build with `crt_easymode` at 1620x1160 and all five presets at 810x580 (the multi-pass presets replaying input recorded at full speed) on Queen of Queens Disc A (BIOS, intro, title, Wrestler Select, Asuka's tips with Hokuto's tope con hilo and northern lights bomb), Zenki FX (opening, title, story, character select, gameplay), Far East of Eden (intro, title, player select, fights) and Battle Heat (intro, player select, fights). Linux and Windows builds clean.
+Played with `crt_easymode` at 1620x1160 on the first build, and with all five presets at 810x580 on both the first build and the build with the calibrated defaults (the multi-pass presets replaying input recorded at full speed), on Queen of Queens Disc A (BIOS, intro, title, Wrestler Select, Asuka's tips with Hokuto's tope con hilo and northern lights bomb), Zenki FX (opening, title, story, character select, gameplay), Far East of Eden (intro, title, player select, fights) and Battle Heat (intro, player select, fights). Linux and Windows builds clean.
 
 ### Settings
 
@@ -571,6 +592,8 @@ pcfx.chroma_gain       0.5–2.0    colour purity, 1.0 = plain BT.601, default 0
 pcfx.gamma             0.5–2.0    midtone depth, 1.0 = off, default 0.96 (fitted to hardware, section 2)
 pcfx.shader            none       default; ravu or a CRT preset: crt_guest_ntsc, crt_guest,
                                   crt_guest_hd, crt_easymode, crt_beans (section 3)
+pcfx.shader.crt_*.params          parameter overrides for that CRT preset, "name=value" pairs;
+                                  empty (default) keeps the calibrated values (section 3)
 ```
 
 Drive, CPU, video and sound timing (sections 6 to 10). Defaults are the calibrated values:
@@ -650,7 +673,7 @@ mednafen/src/drivers/shader_crt.inc, shader_crt_data.inc
 mednafen/src/drivers/opengl.cpp, opengl.h
                                       framebuffer objects, OpenGL 3.0 entry points, pass hooks
                                       after the frame upload
-mednafen/src/drivers/video.cpp        "ravu" and CRT preset shader choices
+mednafen/src/drivers/video.cpp        "ravu" and CRT preset shader choices, CRT parameter settings
 tools/genravu.py                      generates shader_ravu.inc from the mpv shader
 tools/gencrt.py                       generates shader_crt_data.inc from libretro slang presets
 ```

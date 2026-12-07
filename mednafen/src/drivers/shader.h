@@ -2,6 +2,7 @@
 #define __MDFN_DRIVERS_SHADER_H
 
 #include <map>
+#include <string>
 
 enum ShaderType
 {
@@ -45,7 +46,14 @@ struct ShaderParams
 	unsigned goat_pat;
 	bool goat_slen;
 	bool goat_fprog;
+
+	// Parameter overrides for the selected CRT preset, "name=value" pairs separated by spaces or
+	// commas (the *.shader.crt_*.params settings).  Empty keeps the preset's own values.
+	std::string crt_params;
 };
+
+// Setting-name stems of the CRT presets, in ShaderType order from SHADER_CRT_GUEST_NTSC.
+static const char* const CRT_PresetNames[] = { "crt_guest_ntsc", "crt_guest", "crt_guest_hd", "crt_easymode", "crt_beans" };
 
 class OpenGL_Blitter;
 class CRT_Chain;

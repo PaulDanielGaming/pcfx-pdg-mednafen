@@ -111,7 +111,7 @@ class CRT_Chain
 {
  public:
 
- CRT_Chain(OpenGL_Blitter* in_oblt, const CRT_PresetDesc* in_preset);
+ CRT_Chain(OpenGL_Blitter* in_oblt, const CRT_PresetDesc* in_preset, const std::string& overrides);
  ~CRT_Chain();
 
  void Run(GLuint src_tex, unsigned w, unsigned h, unsigned tw, unsigned th, const MDFN_Rect* dest_rect);
@@ -190,6 +190,7 @@ class CRT_Chain
  uint32 frame_count;
 
  void Cleanup(void);
+ void ApplyOverrides(const std::string& overrides);
  GLhandleARB CompileStage(GLenum type, const char* src, const char* what);
  void Link(GLhandleARB* v, GLhandleARB* f, GLhandleARB* p, const char* vs, const char* fs, const char* what);
  void FindBindings(Pass& ps, unsigned pass_index);
@@ -341,7 +342,54 @@ void CRT_Chain::FindBindings(Pass& ps, unsigned pass_index)
  oblt->p_glUseProgramObjectARB(0);
 }
 
-CRT_Chain::CRT_Chain(OpenGL_Blitter* in_oblt, const CRT_PresetDesc* in_preset) : oblt(in_oblt), preset(in_preset)
+// Applies "name=value" pairs, separated by spaces or commas, over the preset's parameter values.
+// A name the preset does not have, or a value that is not a number, is reported and skipped.
+void CRT_Chain::ApplyOverrides(const std::string& overrides)
+{
+ size_t pos = 0;
+
+ while(pos < overrides.size())
+ {
+  const size_t end = overrides.find_first_of(" ,\t", pos);
+  const std::string tok = overrides.substr(pos, (end == std::string::npos) ? std::string::npos : end - pos);
+
+  pos = (end == std::string::npos) ? overrides.size() : end + 1;
+
+  if(tok.empty())
+   continue;
+
+  const size_t eq = tok.find('=');
+  bool applied = false;
+
+  if(eq != std::string::npos && eq > 0)
+  {
+   const std::string name = tok.substr(0, eq);
+   const std::string value = tok.substr(eq + 1);
+   char* ep = NULL;
+   const double v = strtod(value.c_str(), &ep);
+
+   if(!value.empty() && ep && *ep == 0)
+   {
+    for(unsigned i = 0; i < preset->param_count; i++)
+    {
+     if(name == preset->params[i].name)
+     {
+      param_values[i] = (float)v;
+      applied = true;
+      break;
+     }
+    }
+   }
+  }
+
+  if(applied)
+   MDFN_printf(_("CRT shader parameter: %s\n"), tok.c_str());
+  else
+   MDFN_printf(_("CRT shader parameter \"%s\" ignored: not a \"name=value\" pair for a parameter of \"%s\".\n"), tok.c_str(), preset->name);
+ }
+}
+
+CRT_Chain::CRT_Chain(OpenGL_Blitter* in_oblt, const CRT_PresetDesc* in_preset, const std::string& overrides) : oblt(in_oblt), preset(in_preset)
 {
  history_pos = 0;
  history_depth = 0;
@@ -384,6 +432,7 @@ CRT_Chain::CRT_Chain(OpenGL_Blitter* in_oblt, const CRT_PresetDesc* in_preset) :
   param_values.resize(preset->param_count);
   for(unsigned i = 0; i < preset->param_count; i++)
    param_values[i] = preset->params[i].value;
+  ApplyOverrides(overrides);
 
   MDFN_GL_TRY(oblt->p_glGenFramebuffers(1, &fbo));
 

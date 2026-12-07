@@ -48,7 +48,7 @@ PC-FX PDG Mednafen : change log
   (gameblabla), one resting on a hardware measurement by David
   Shadoff. Section 8 has the details. Section 9 covers item 7,
   section 10 item 8, section 11 item 9 and section 12 item 10.
-  Sections 15 and 16 cover item 5; section 15 also covers
+  Sections 15 to 17 cover item 5; section 15 also covers
   the colour recalibration.
 
 ================================================================
@@ -1071,6 +1071,77 @@ PC-FX PDG Mednafen : change log
     Windows builds clean.
 
 ================================================================
+17. CRT PRESETS CALIBRATED TO THE HARDWARE CAPTURE (Dec 7 2026)
+----------------------------------------------------------------
+
+  PROBLEM
+    With their authors' parameters the five presets darken the
+    picture. Flat-field white comes out at 224 to 243 of 255
+    (scanline gaps and mask remove light); midtones at 106 to
+    120 for 128.
+
+  METHOD
+    Brightness and gamma: 57 flat colours (17 greys, primaries,
+    secondaries, skin tones, colours sampled from the
+    hardware-matched patches of section 15) rendered at 5.625
+    x 5 per PC-FX pixel; linear-light mean of each field against
+    the input colour in CIELAB; brightness and output gamma
+    fitted by Nelder-Mead to the smallest mean difference. The
+    input is the build's own picture, already fitted to the
+    capture (section 15), so the presets inherit that fit.
+    Horizontal sharpness: hardware edge profile from the BIOS
+    menu in the capture (2026-11-02_22-01-35.mkv, 20 s and
+    22 s): 39 to 45 hard vertical edges, 10-90% rise 0.85 PC-FX
+    pixel, 2% overshoot. Each preset's horizontal sharpness
+    fitted to the mean profile; kept only where the profile
+    comes at least 10% closer (crt_guest_ntsc).
+    Benchmark against the capture: 2,462 flat 4x4 patches of the
+    BIOS menu, CIELAB, capture levels black 30 / white 214
+    removed. Plain picture (no shader): 6.9, mostly the VDC
+    graphics level offset noted in section 15.
+
+  NEW DEFAULTS (tools/gencrt.py, shader_crt_data.inc)
+    crt_guest_ntsc  brightboost 0.82, brightboost1 1.74,
+                    gamma_out 2.35, HSHARPNESS 1.11, S_SHARP 1.46
+                    (with cust_artifacting 0, cust_fringing 0)
+    crt_guest       brightboost 1.07, brightboost1 1.88,
+                    gamma_out 2.72
+    crt_guest_hd    brightboost 0.84, brightboost1 1.57,
+                    gamma_out 2.10
+    crt_easymode    BRIGHT_BOOST 1.29, GAMMA_OUTPUT 2.01
+    crt_beans       MaxSpotSize 1.0 (no brightness control)
+
+  RESULT          flat field   vs capture   edge rise
+                  (dE)         (dE)         (px; hw 0.85)
+    crt_guest_ntsc 5.30 -> 1.05 13.4 -> 7.8  1.15 -> 1.11
+    crt_guest      5.50 -> 1.03 14.0 -> 7.2  1.26 -> 1.20
+    crt_guest_hd   4.32 -> 0.97 12.4 -> 7.5  0.84 -> 0.83
+    crt_easymode   6.17 -> 0.95  9.9 -> 7.7  0.69 -> 0.71
+    crt_beans      4.42 -> 2.44  9.7 -> 7.5  0.73 -> 0.79
+    In the emulator with the new defaults, BIOS menu against
+    librashader with the same parameters: mean difference 0.001
+    to 0.34 of 255, largest 14.
+
+  SETTINGS
+    pcfx.shader.<preset>.params, one per preset, "name=value"
+    pairs separated by spaces or commas, applied over the
+    calibrated defaults. Unknown names and non-numbers are
+    reported and skipped. Empty (default) keeps the calibrated
+    values. Code: video.cpp (settings), shader.h (ShaderParams.
+    crt_params, CRT_PresetNames), shader_crt.inc
+    (ApplyOverrides).
+
+  PLAYED
+    On the build with these defaults, all five presets at
+    810x580 replaying the input movies of section 16: Queen of
+    Queens Disc A (BIOS, intro, title, Asuka's tips with
+    Hokuto's tope con hilo and northern lights bomb), Zenki FX
+    (opening, title, story, character select, gameplay), Far
+    East of Eden (intro, title, player select, fights) and
+    Battle Heat (intro, player select, fights). Linux and
+    Windows builds clean.
+
+================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------
   All live in mednafen.cfg, no rebuild needed.
@@ -1154,6 +1225,10 @@ SETTINGS REFERENCE
                                     crt_guest_hd, crt_easymode,
                                     crt_beans (section 16) or
                                     another Mednafen shader
+  pcfx.shader.crt_*.params   ""    overrides for that CRT preset,
+                                    "name=value" pairs; empty keeps
+                                    the calibrated defaults
+                                    (section 17)
 
   A cfg from a build before December 2026 holds chroma_gain
   0.96, gamma 0.97 and pcfx.ntsc lines. Set or delete the

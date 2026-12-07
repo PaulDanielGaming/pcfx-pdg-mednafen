@@ -12,13 +12,25 @@ from PIL import Image
 SLANG_COMMIT = '04d615b86b236e391a12306cb5feefc68d408e3c'
 
 # name, preset (relative to the slang-shaders root), parameter overrides, description
+#
+# The overrides are the build's defaults, calibrated in December 2026 against the hardware capture
+# (README section 3, change log section 17):
+#  - brightness and gamma: the linear-light average of a flat field matches the build's own
+#    hardware-fitted picture (no shader) over 57 colours
+#  - horizontal sharpness: changed only where the fitted value brought the edge profile at least
+#    10% closer to the console's, measured on the BIOS menu in the capture
+# crt_guest_ntsc also turns off composite artifacting and fringing (an S-Video connection).
 PRESETS = [
- ('crt_guest_ntsc', 'crt/crt-guest-advanced-ntsc.slangp', {'cust_artifacting': 0.0, 'cust_fringing': 0.0},
+ ('crt_guest_ntsc', 'crt/crt-guest-advanced-ntsc.slangp',
+  {'cust_artifacting': 0.0, 'cust_fringing': 0.0, 'brightboost': 0.82, 'brightboost1': 1.74, 'gamma_out': 2.35,
+   'HSHARPNESS': 1.11, 'S_SHARP': 1.46},
   'CRT Guest Advanced NTSC, S-Video settings (guest(r), GPL-2.0-or-later)'),
- ('crt_guest', 'crt/crt-guest-advanced.slangp', {}, 'CRT Guest Advanced (guest(r), GPL-2.0-or-later)'),
- ('crt_guest_hd', 'crt/crt-guest-advanced-hd.slangp', {}, 'CRT Guest Advanced HD (guest(r), GPL-2.0-or-later)'),
- ('crt_easymode', 'crt/crt-easymode.slangp', {}, 'CRT Easymode (EasyMode, GPL)'),
- ('crt_beans', 'crt/crt-beans-rgb.slangp', {}, 'CRT Beans RGB (Andrew Duffey, MIT)'),
+ ('crt_guest', 'crt/crt-guest-advanced.slangp', {'brightboost': 1.07, 'brightboost1': 1.88, 'gamma_out': 2.72},
+  'CRT Guest Advanced (guest(r), GPL-2.0-or-later)'),
+ ('crt_guest_hd', 'crt/crt-guest-advanced-hd.slangp', {'brightboost': 0.84, 'brightboost1': 1.57, 'gamma_out': 2.10},
+  'CRT Guest Advanced HD (guest(r), GPL-2.0-or-later)'),
+ ('crt_easymode', 'crt/crt-easymode.slangp', {'BRIGHT_BOOST': 1.29, 'GAMMA_OUTPUT': 2.01}, 'CRT Easymode (EasyMode, GPL)'),
+ ('crt_beans', 'crt/crt-beans-rgb.slangp', {'MaxSpotSize': 1.0}, 'CRT Beans RGB (Andrew Duffey, MIT)'),
 ]
 
 SCALE_TYPES = {'Input': 'CRT_SCALE_SOURCE', 'Viewport': 'CRT_SCALE_VIEWPORT', 'Absolute': 'CRT_SCALE_ABSOLUTE', 'Original': 'CRT_SCALE_ORIGINAL'}

@@ -392,6 +392,13 @@ void Video_MakeSettings(void)
   AddSystemSetting(sysname, "shader.goat.tp", gettext_noop("Transparency of otherwise-opaque mask areas."), nullptr, MDFNST_FLOAT, "0.50", "0.00", "1.00");
   AddSystemSetting(sysname, "shader.goat.fprog", gettext_noop("Force interlaced video to be treated as progressive."), gettext_noop("When disabled, the default, the \"video.deinterlacer\" setting is effectively ignored with respect to what appears on the screen, unless it's set to \"blend\" or \"blend_rg\".  When enabled, it may be prudent to disable the scanlines effect controlled by the *.goat.slen setting, or else the scanline effect may look objectionable."), MDFNST_BOOL, "0");
   AddSystemSetting(sysname, "shader.goat.slen", gettext_noop("Enable scanlines effect."), nullptr, MDFNST_BOOL, "1");
+
+  for(const char* crt_name : CRT_PresetNames)
+  {
+   const std::string setting_name = std::string("shader.") + crt_name + ".params";
+
+   AddSystemSetting(sysname, setting_name.c_str(), gettext_noop("Parameter overrides for this CRT shader preset."), gettext_noop("\"name=value\" pairs separated by spaces or commas, using the preset's own parameter names; empty keeps the preset's values.  Unknown names are reported and ignored."), MDFNST_STRING, "");
+  }
  }
 
  MDFNI_MergeSettings(GlobalVideoSettings);
@@ -866,6 +873,10 @@ void Video_Sync(MDFNGI *gi)
 
  video_settings.shader = (ShaderType)MDFN_GetSettingI(snp + "shader");
  video_settings.shader_str = MDFN_GetSettingS(snp + "shader");
+
+ video_settings.shader_params.crt_params.clear();
+ if(ShaderIsCRT(video_settings.shader))
+  video_settings.shader_params.crt_params = MDFN_GetSettingS(snp + "shader." + CRT_PresetNames[video_settings.shader - SHADER_CRT_GUEST_NTSC] + ".params");
  //
  //
  if(0)

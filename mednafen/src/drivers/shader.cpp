@@ -398,7 +398,9 @@ OpenGL_Blitter_Shader::OpenGL_Blitter_Shader(OpenGL_Blitter *in_oblt, ShaderType
 	  case SHADER_CRT_GUEST_HD:
 	  case SHADER_CRT_EASYMODE:
 	  case SHADER_CRT_BEANS:
-		CRT = new CRT_Chain(oblt, &CRT_Presets[OurType - SHADER_CRT_GUEST_NTSC]);
+		if(strcmp(CRT_Presets[OurType - SHADER_CRT_GUEST_NTSC].name, CRT_PresetNames[OurType - SHADER_CRT_GUEST_NTSC]))
+		 throw MDFN_Error(0, _("CRT shader table order does not match the shader list."));
+		CRT = new CRT_Chain(oblt, &CRT_Presets[OurType - SHADER_CRT_GUEST_NTSC], params.crt_params);
 		break;
 
 	  default:
