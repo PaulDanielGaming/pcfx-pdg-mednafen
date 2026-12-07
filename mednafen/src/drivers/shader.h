@@ -19,7 +19,16 @@ enum ShaderType
 	SHADER_GOAT,
 
 	SHADER_RAVU,
+
+	// CRT presets (shader_crt.inc), in the order of CRT_Presets[].
+	SHADER_CRT_GUEST_NTSC,
+	SHADER_CRT_GUEST,
+	SHADER_CRT_GUEST_HD,
+	SHADER_CRT_EASYMODE,
+	SHADER_CRT_BEANS,
 };
+
+static INLINE bool ShaderIsCRT(ShaderType t) { return t >= SHADER_CRT_GUEST_NTSC && t <= SHADER_CRT_BEANS; }
 
 struct ShaderParams
 {
@@ -39,6 +48,7 @@ struct ShaderParams
 };
 
 class OpenGL_Blitter;
+class CRT_Chain;
 class OpenGL_Blitter_Shader
 {
  public:
@@ -57,6 +67,10 @@ class OpenGL_Blitter_Shader
  // result bound on texture unit 0 with the final program active, and returns the result's used
  // and allocated sizes for the final quad's texture coordinates.
  void RunPrePasses(GLuint src_tex, unsigned w, unsigned h, unsigned tw, unsigned th, unsigned* out_w, unsigned* out_h, unsigned* out_tw, unsigned* out_th);
+
+ // CRT presets run their whole pass chain, including the draw into dest_rect, from RunCRT().
+ bool IsCRT(void) const { return ShaderIsCRT(OurType); }
+ void RunCRT(GLuint src_tex, unsigned w, unsigned h, unsigned tw, unsigned th, const MDFN_Rect* dest_rect);
 
  private:
 
@@ -92,6 +106,8 @@ class OpenGL_Blitter_Shader
  void RAVU_Init(void);
  void RAVU_Cleanup(void);
  void RAVU_DrawTarget(GLuint target_tex, unsigned w, unsigned h);
+
+ CRT_Chain* CRT;
 };
 
 #endif

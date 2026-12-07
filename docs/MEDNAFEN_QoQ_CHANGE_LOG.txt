@@ -1,7 +1,7 @@
 ================================================================
 PC-FX PDG Mednafen : change log
                    : Paul Daniel
-                   : last updated 2026-12-06
+                   : last updated 2026-12-07
 ================================================================
 
   Five improvements, across four files and the OpenGL driver,
@@ -16,9 +16,9 @@ PC-FX PDG Mednafen : change log
       2. CD seek latency between clips  scsicd.cpp + pcfx.cpp
       3. grey block fix                 rainbow.cpp
       4. colour approximation fix       king.cpp
-      5. RAVU edge-directed upscale     drivers/shader.cpp,
-                                        opengl.cpp, video.cpp
-                                        (replaces the NTSC
+      5. display shaders: RAVU and      drivers/shader.cpp,
+         five CRT presets               opengl.cpp, video.cpp
+                                        (replace the NTSC
                                         simulation, Dec 2026)
       6. hardware timing calibration    scsicd.cpp, v810/,
                                         pcfx.cpp, timer.cpp,
@@ -48,7 +48,8 @@ PC-FX PDG Mednafen : change log
   (gameblabla), one resting on a hardware measurement by David
   Shadoff. Section 8 has the details. Section 9 covers item 7,
   section 10 item 8, section 11 item 9 and section 12 item 10.
-  Section 15 covers item 5 and the colour recalibration.
+  Sections 15 and 16 cover item 5; section 15 also covers
+  the colour recalibration.
 
 ================================================================
 1. rainbow.cpp — CONFETTI REPAIR                    (frozen v20)
@@ -1002,6 +1003,74 @@ PC-FX PDG Mednafen : change log
     that.
 
 ================================================================
+16. CRT SHADER PRESETS (Dec 7 2026)
+----------------------------------------------------------------
+
+  PROBLEM
+    RAVU (section 15) removes the stair steps by
+    reconstructing edges; on Toyota's hair and the BIOS menu
+    art it reads like a pixel-art scaler. A CRT fills the
+    space between lines with scanlines, mask and beam spread
+    instead, and leaves the shape of each pixel alone.
+
+  CHANGE
+    Five libretro slang presets added as OpenGL shaders,
+    selected with pcfx.shader:
+      crt_guest_ntsc  crt-guest-advanced-ntsc, 19 passes,
+                      cust_artifacting 0, cust_fringing 0
+                      (S-Video: no composite artifacts)
+      crt_guest       crt-guest-advanced, 12 passes
+      crt_guest_hd    crt-guest-advanced-hd, 12 passes
+      crt_easymode    crt-easymode, 1 pass
+      crt_beans       crt-beans-rgb, 12 passes
+    Source: libretro/slang-shaders commit 04d615b. Licences:
+    guest(r) GPL-2.0-or-later; EasyMode GPL; crt-beans
+    Andrew Duffey MIT, blue-noise texture CC0.
+      tools/gencrt.py     cross-compiles every pass to
+                          GLSL 1.30 with librashader-cli
+                          0.12.1, writes shader_crt_data.inc
+                          (shaders, pass settings, parameter
+                          values, lookup textures; zlib,
+                          357 KB). Fails if a shader reads a
+                          uniform the runner does not supply.
+      shader_crt.inc      the preset runner: per-pass scale
+                          (source, viewport, absolute,
+                          original), filter, wrap mode, RGBA8
+                          or RGBA16F targets, mipmapped
+                          inputs, feedback, frame history,
+                          aliases, lookup textures, standard
+                          uniforms; last pass draws into the
+                          destination rectangle
+      shader.cpp/.h       SHADER_CRT_* types, RunCRT()
+      opengl.cpp/.h       OpenGL 3.0 entry points, CRT branch
+                          in Blit after the frame upload
+      video.cpp           five entries in the shader list
+    Needs OpenGL 3.0. Below that, or on a compile or link
+    failure, Mednafen reports it and reverts to the software
+    driver.
+
+  RESULT
+    Same BIOS-menu frame, emulator against librashader 0.12.1
+    (wgpu) at 1620x1160, mean difference of 255:
+      crt_easymode 0.001   crt_guest 0.006   crt_guest_hd 0.010
+      crt_guest_ntsc 0.023   crt_beans 0.33
+      largest single difference 12 (crt_guest_hd)
+    Mesa limited to OpenGL 2.1: message printed, software
+    driver. Executable 0.9 MB larger.
+    OpenGL drawn in software on two cores: crt_easymode keeps
+    full speed at 1620x1160; the 12- and 19-pass presets run
+    well below it and need a graphics processor.
+    Played on the final build with crt_easymode at 1620x1160
+    and all five at 810x580 (the multi-pass presets replaying
+    input movies recorded at full speed) on Queen of Queens Disc A
+    (BIOS, intro, title, Wrestler Select, Asuka's tips with
+    Hokuto's tope con hilo and northern lights bomb), Zenki FX
+    (opening, title, story, character select, gameplay), Far
+    East of Eden (intro, title, player select, fights) and
+    Battle Heat (intro, player select, fights). Linux and
+    Windows builds clean.
+
+================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------
   All live in mednafen.cfg, no rebuild needed.
@@ -1080,8 +1149,11 @@ SETTINGS REFERENCE
   pcfx.gamma             0.5-2.0    midtone depth, 1.0 = off,
                                     default 0.96 (fitted to the
                                     hardware capture)
-  pcfx.shader            none       default; ravu (section 15)
-                                    or another Mednafen shader
+  pcfx.shader            none       default; ravu (section 15),
+                                    crt_guest_ntsc, crt_guest,
+                                    crt_guest_hd, crt_easymode,
+                                    crt_beans (section 16) or
+                                    another Mednafen shader
 
   A cfg from a build before December 2026 holds chroma_gain
   0.96, gamma 0.97 and pcfx.ntsc lines. Set or delete the

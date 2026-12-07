@@ -114,6 +114,9 @@ static std::string MakeProgIpolate(unsigned ipolate_axis)	// X & 1, Y & 2, sharp
 //
 #include "shader_ravu.inc"
 
+#include <zlib.h>
+#include "shader_crt.inc"
+
 // Pass 4: interleaves the source with the three in-between results into the 2x picture.
 // Texel (2i, 2j) is the source pixel, (2i+1, 2j) the value half a pixel to its right,
 // (2i, 2j+1) half a pixel below and (2i+1, 2j+1) half a pixel diagonally.  As in the mpv
@@ -309,6 +312,12 @@ void OpenGL_Blitter_Shader::Cleanup(void)
 
 	RAVU_Cleanup();
 
+	if(CRT)
+	{
+	 delete CRT;
+	 CRT = NULL;
+	}
+
 	for(unsigned i = 0; i < CSP_COUNT; i++)
 	{
 	 if(CSP[i].p_valid)
@@ -343,6 +352,8 @@ OpenGL_Blitter_Shader::OpenGL_Blitter_Shader(OpenGL_Blitter *in_oblt, ShaderType
 	RAVU_LutTexID = 0;
 	RAVU_IntTW = RAVU_IntTH = 0;
 	RAVU_OutTW = RAVU_OutTH = 0;
+
+	CRT = NULL;
 
 	try
 	{
@@ -382,6 +393,14 @@ OpenGL_Blitter_Shader::OpenGL_Blitter_Shader(OpenGL_Blitter *in_oblt, ShaderType
 		RAVU_Init();
 		break;
 
+	  case SHADER_CRT_GUEST_NTSC:
+	  case SHADER_CRT_GUEST:
+	  case SHADER_CRT_GUEST_HD:
+	  case SHADER_CRT_EASYMODE:
+	  case SHADER_CRT_BEANS:
+		CRT = new CRT_Chain(oblt, &CRT_Presets[OurType - SHADER_CRT_GUEST_NTSC]);
+		break;
+
 	  default:
 		for(unsigned i = 0; i < 8; i++)
 		{
@@ -399,7 +418,7 @@ OpenGL_Blitter_Shader::OpenGL_Blitter_Shader(OpenGL_Blitter *in_oblt, ShaderType
 
 bool OpenGL_Blitter_Shader::ShaderNeedsBTIP(void)
 {
- if(OurType != SHADER_SCALE2X && OurType != SHADER_SABR && OurType != SHADER_RAVU)
+ if(OurType != SHADER_SCALE2X && OurType != SHADER_SABR && OurType != SHADER_RAVU && !ShaderIsCRT(OurType))
   return(true);
 
  return(false);
@@ -524,6 +543,9 @@ void OpenGL_Blitter_Shader::UpdateGoatMask(const unsigned rotated)
 
 void OpenGL_Blitter_Shader::ShaderBegin(const int gl_screen_w, const int gl_screen_h, const MDFN_Rect *rect, const MDFN_Rect *dest_rect, int tw, int th, int orig_tw, int orig_th, unsigned rotated)
 {
+	if(ShaderIsCRT(OurType))	// RunCRT() sets up each pass itself.
+	 return;
+
         oblt->p_glEnable(GL_FRAGMENT_PROGRAM_ARB);
 
 	//printf("%d:%d, %d:%d\n", tw, th, orig_tw, orig_th);
@@ -876,6 +898,11 @@ void OpenGL_Blitter_Shader::RunPrePasses(GLuint src_tex, unsigned w, unsigned h,
  *out_h = h * 2;
  *out_tw = otw;
  *out_th = oth;
+}
+
+void OpenGL_Blitter_Shader::RunCRT(GLuint src_tex, unsigned w, unsigned h, unsigned tw, unsigned th, const MDFN_Rect* dest_rect)
+{
+ CRT->Run(src_tex, w, h, tw, th, dest_rect);
 }
 
 OpenGL_Blitter_Shader::~OpenGL_Blitter_Shader()

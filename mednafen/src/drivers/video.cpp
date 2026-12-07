@@ -276,6 +276,12 @@ static const MDFNSetting_EnumList Shader_List[] =
 
     { "ravu",		SHADER_RAVU,		gettext_noop("RAVU r2 edge-directed 2x upscale, then bicubic to the window."), gettext_noop("Smooths stair steps on diagonal and curved edges in video and still pictures without blurring them.  Needs framebuffer object support (OpenGL 3.0, GL_ARB_framebuffer_object or GL_EXT_framebuffer_object).  RAVU by bjin (mpv-prescalers), LGPL 3.0 or later.") },
 
+    { "crt_guest_ntsc",	SHADER_CRT_GUEST_NTSC,	gettext_noop("CRT Guest Advanced NTSC, set up as S-Video."), gettext_noop("CRT scanlines, mask and glow with NTSC luma/chroma filtering; composite artifacting and fringing are off, as on an S-Video connection.  19 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
+    { "crt_guest",	SHADER_CRT_GUEST,	gettext_noop("CRT Guest Advanced."), gettext_noop("CRT scanlines, mask and glow on an RGB signal.  12 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
+    { "crt_guest_hd",	SHADER_CRT_GUEST_HD,	gettext_noop("CRT Guest Advanced HD."), gettext_noop("The Guest Advanced variant tuned for higher-resolution sources.  12 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
+    { "crt_easymode",	SHADER_CRT_EASYMODE,	gettext_noop("CRT Easymode."), gettext_noop("Flat CRT look with scanlines and a light mask in a single pass; the lightest of the CRT shaders.  Needs OpenGL 3.0.  By EasyMode, GPL.") },
+    { "crt_beans",	SHADER_CRT_BEANS,	gettext_noop("CRT Beans (RGB)."), gettext_noop("Beam-profile CRT simulation with a visible mask; softer and darker than the others.  12 passes.  Needs OpenGL 3.0.  By Andrew Duffey, MIT licence.") },
+
     { NULL, 0 },
 };
 

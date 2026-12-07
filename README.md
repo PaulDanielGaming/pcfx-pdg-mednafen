@@ -6,7 +6,7 @@ Two of them are correctness bugs in Mednafen's PC-FX core that had gone unfound 
 
 > **Scope and testing.** This fork was made while producing one translation patch, and **it has only been tested on *AJW Queen of Queens*.** That is a real limitation and worth stating plainly.
 >
-> The fixes themselves are not game-specific, with one exception. The grey block fix and the colour matrix correction are bugs in Mednafen's RAINBOW and KING code — they affect any PC-FX title using FMV or YUV graphics. The seek latency and the drive timing are general CD behaviour, fitted on this game's discs. The RAVU upscale (section 3) is a display option. **Only the confetti repair is shaped around this game**, because it is triggered by encoding defects in these particular video streams.
+> The fixes themselves are not game-specific, with one exception. The grey block fix and the colour matrix correction are bugs in Mednafen's RAINBOW and KING code — they affect any PC-FX title using FMV or YUV graphics. The seek latency and the drive timing are general CD behaviour, fitted on this game's discs. The RAVU upscale and the CRT presets (section 3) are display options. **Only the confetti repair is shaped around this game**, because it is triggered by encoding defects in these particular video streams.
 >
 > The changes in this build are the closest approximation of the PC-FX that the available test hardware allows. All measurements come from one console, a PC-FX Model B with a new replacement laser, captured over S-Video through a RetroTINK 2X at 60 frames a second. Each change is tied to a capture or a diagnostic-disc measurement and is documented with its cause and source. The testing is not exhaustive. The build improves on stock Mednafen in the areas measured, and other behaviour of the hardware remains untested. Areas with no surviving Hudson documentation, the HuC6271 above all, rest on retail-disc behaviour and captures. Results on other consoles, drives and capture chains may differ.
 >
@@ -21,7 +21,7 @@ Two of them are correctness bugs in Mednafen's PC-FX core that had gone unfound 
 
 1. [Grey block fix](#1-grey-block-fix--rainbowcpp) — discarded quantizer opcodes
 2. [Colour matrix](#2-colour-matrix--kingcpp) — wrong YUV→RGB coefficients
-3. [RAVU edge-directed upscale](#3-ravu-edge-directed-upscale-driversshadercpp) — stair steps on diagonal edges
+3. [Display shaders: RAVU and CRT presets](#3-display-shaders-ravu-and-crt-presets-driversshadercpp) — stair steps on diagonal edges
 4. [Confetti bar repair](#4-confetti-bar-repair--rainbowcpp) — corrupt strip detection
 5. [CD seek latency](#5-cd-seek-latency--scsicdcpp) — head travel delay
 6. [Hardware timing calibration](#6-hardware-timing-calibration) — drive and CPU timing against a 60 fps capture
@@ -184,7 +184,7 @@ Open `king.cpp`, find `RebuildUVLUT`, read the four coefficients, and compare th
 
 ---
 
-## 3. RAVU edge-directed upscale (`drivers/shader.cpp`)
+## 3. Display shaders: RAVU and CRT presets (`drivers/shader.cpp`)
 
 ### The symptom
 
@@ -221,13 +221,46 @@ GLSL 1.10 and framebuffer objects (OpenGL 3.0, `GL_ARB_framebuffer_object` or `G
 
 Played on the final build with RAVU at 5x: Queen of Queens Disc A (Wrestler Select, menus, Asuka's tips with Hokuto's tope con hilo and northern lights bomb, no confetti bar on any frame) and Disc B (title, Scenario Mode intro with no grey blocks, scenario Wrestler Select), Zenki FX (opening, title, story, character select, gameplay), Far East of Eden (intro, title, player select, fights) and Battle Heat (intro, fights).
 
+### CRT presets (December 2026)
+
+Five CRT shaders from the libretro [slang-shaders](https://github.com/libretro/slang-shaders) collection run in Mednafen's OpenGL driver. Each draws scanlines, a phosphor mask and beam spread from the 240-line picture, the way a CRT filled the space between lines.
+
+| `pcfx.shader` | preset | passes | author, licence |
+|---|---|---|---|
+| `crt_guest_ntsc` | `crt-guest-advanced-ntsc`, composite artifacting and fringing off (S-Video) | 19 | guest(r), GPL-2.0-or-later |
+| `crt_guest` | `crt-guest-advanced` | 12 | guest(r), GPL-2.0-or-later |
+| `crt_guest_hd` | `crt-guest-advanced-hd` | 12 | guest(r), GPL-2.0-or-later |
+| `crt_easymode` | `crt-easymode` | 1 | EasyMode, GPL |
+| `crt_beans` | `crt-beans-rgb` | 12 | Andrew Duffey, MIT |
+
+How they run:
+
+- `tools/gencrt.py` cross-compiles every pass from slang to GLSL 1.30 with [librashader](https://github.com/SnowflakePowered/librashader) 0.12.1 and writes `shader_crt_data.inc`, which holds the shaders, each preset's pass settings, its parameter values and its lookup textures, zlib-compressed (357 KB in the executable). Nothing is loaded from disk at run time.
+- `shader_crt.inc` runs a preset the way librashader does: per-pass scale (source, viewport, absolute, original), nearest or linear sampling, wrap mode, 8-bit or half-float targets, mipmapped inputs, feedback textures, frame history, aliases, lookup textures and the standard uniforms (`MVP`, `SourceSize`, `OriginalSize`, `OutputSize`, `FrameCount` and others). The last pass draws straight into the window.
+- The presets use their authors' default parameters. `crt_guest_ntsc` sets `cust_artifacting` and `cust_fringing` to 0, which removes the composite-only artifacts as an S-Video connection does.
+
+### Requirements and fallback, CRT presets
+
+OpenGL 3.0 (GLSL 1.30, half-float render targets, `glGenerateMipmap`). On an older implementation, or if a pass fails to compile, Mednafen reports it and reverts to the software video driver, which runs no shaders.
+
+### Measurements, CRT presets
+
+| test | result |
+|---|---|
+| Each preset in the emulator against librashader 0.12.1 (wgpu) rendering the same BIOS-menu frame at 1620x1160 | mean difference of 255: `crt_easymode` 0.001, `crt_guest` 0.006, `crt_guest_hd` 0.010, `crt_guest_ntsc` 0.023, `crt_beans` 0.33; largest single difference 12 |
+| Mesa limited to OpenGL 2.1 | reverts to the software driver with the message above |
+| OpenGL drawn in software on two CPU cores | `crt_easymode` keeps full speed at 1620x1160; the 12- and 19-pass presets need a graphics processor for full speed |
+| Executable size | 0.9 MB larger (357 KB of compressed shader data) |
+
+Played on the final build with `crt_easymode` at 1620x1160 and all five presets at 810x580 (the multi-pass presets replaying input recorded at full speed) on Queen of Queens Disc A (BIOS, intro, title, Wrestler Select, Asuka's tips with Hokuto's tope con hilo and northern lights bomb), Zenki FX (opening, title, story, character select, gameplay), Far East of Eden (intro, title, player select, fights) and Battle Heat (intro, player select, fights). Linux and Windows builds clean.
+
 ### Settings
 
-`pcfx.shader` defaults to `none`. `pcfx.shader ravu` turns RAVU on. The `pcfx.ntsc` lines in a cfg from an earlier build are ignored.
+`pcfx.shader` defaults to `none`. `pcfx.shader ravu` turns RAVU on; `crt_guest_ntsc`, `crt_guest`, `crt_guest_hd`, `crt_easymode` and `crt_beans` select a CRT preset. The `pcfx.ntsc` lines in a cfg from an earlier build are ignored.
 
 ### Verify it yourself
 
-Open Wrestler Select at 5x with `pcfx.shader none`, then with `pcfx.shader ravu`, and compare the crown of Manami Toyota's hair.
+Open Wrestler Select at 5x with `pcfx.shader none`, then with `pcfx.shader ravu` or one of the CRT presets, and compare the crown of Manami Toyota's hair. The BIOS menu (the disc icon, the pointing hand and the knight art) shows at once whether a shader reshapes single-pixel lines.
 
 ---
 
@@ -536,7 +569,8 @@ All in `mednafen.cfg`, no rebuild needed:
 ```
 pcfx.chroma_gain       0.5–2.0    colour purity, 1.0 = plain BT.601, default 0.93 (fitted to hardware, section 2)
 pcfx.gamma             0.5–2.0    midtone depth, 1.0 = off, default 0.96 (fitted to hardware, section 2)
-pcfx.shader            none       default; ravu (section 3), or any other Mednafen shader
+pcfx.shader            none       default; ravu or a CRT preset: crt_guest_ntsc, crt_guest,
+                                  crt_guest_hd, crt_easymode, crt_beans (section 3)
 ```
 
 Drive, CPU, video and sound timing (sections 6 to 10). Defaults are the calibrated values:
@@ -611,10 +645,14 @@ mednafen/src/hw_video/huc6270/vdc.cpp, vdc.h
                                       sprite limits from the line's timing (PC-FX only)
 mednafen/src/drivers/shader.cpp, shader.h, shader_ravu.inc
                                       RAVU passes and weight table (section 3)
+mednafen/src/drivers/shader_crt.inc, shader_crt_data.inc
+                                      CRT preset runner and the cross-compiled presets (section 3)
 mednafen/src/drivers/opengl.cpp, opengl.h
-                                      framebuffer objects, pass hook after the frame upload
-mednafen/src/drivers/video.cpp        "ravu" shader choice
+                                      framebuffer objects, OpenGL 3.0 entry points, pass hooks
+                                      after the frame upload
+mednafen/src/drivers/video.cpp        "ravu" and CRT preset shader choices
 tools/genravu.py                      generates shader_ravu.inc from the mpv shader
+tools/gencrt.py                       generates shader_crt_data.inc from libretro slang presets
 ```
 
 Section 8 also changes `pcfx.cpp` (work RAM cost, VRAM write pace), `mem-handler.inc` (BIOS ROM cost), `io-handler.inc` (HuC6261 read cost) and `king.cpp` (field flag).
@@ -623,7 +661,7 @@ Section 9 changes `pcfx.cpp`, `io-handler.inc` and `mem-handler.inc` (VRAM read 
 
 Section 10 changes `hw_cpu/v810/v810_cpu.cpp`, `v810_cpu.h` and `v810_oploop.inc` (floating point, MOVBSU, interrupt entry, off unless the PC-FX sets them), `huc6270/vdc.cpp` and `vdc.h` (sprite limit from the line's timing), `king.cpp` and `king.h` (line length for the sprite limit, KING status bit 14, the drive's clock at a bus reset), `cdrom/scsicd.cpp` (unit attention, read-ahead, backward seek table, PC-FX only), `soundbox.cpp` (PSG level) and `pcfx.cpp` (settings).
 
-Everything else is stock. `shader_ravu.inc` is `#include`d into `shader.cpp` rather than compiled separately, so **no build-system change is needed**. The CI runs `configure` and `make` without `autoreconf`, and a `Makefile.am` edit would be silently ignored.
+Everything else is stock. `shader_ravu.inc`, `shader_crt.inc` and `shader_crt_data.inc` are `#include`d into `shader.cpp` rather than compiled separately, so **no build-system change is needed**. The CI runs `configure` and `make` without `autoreconf`, and a `Makefile.am` edit would be silently ignored.
 
 Build exactly as upstream: see `README_linux_compile.md`, `README_Windows_compile.md`, `README_macOS_compile.md`. `build_windows.sh` cross-compiles the Windows binary on Linux using the same Fedora container recipe the CI uses.
 
@@ -657,6 +695,6 @@ Recorded so nobody re-treads it.
 
 ## Licence
 
-Mednafen is GPL-2, © Mednafen Team. RAVU (`shader_ravu.inc`, generated from `ravu-r2-rgb.hook` in bjin's [mpv-prescalers](https://github.com/bjin/mpv-prescalers)) is LGPL-3.0-or-later (text in `mednafen/src/drivers/LICENSE_RAVU_LGPL-3.0.txt`). The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify.
+Mednafen is GPL-2, © Mednafen Team. RAVU (`shader_ravu.inc`, generated from `ravu-r2-rgb.hook` in bjin's [mpv-prescalers](https://github.com/bjin/mpv-prescalers)) is LGPL-3.0-or-later (text in `mednafen/src/drivers/LICENSE_RAVU_LGPL-3.0.txt`). The CRT presets in `shader_crt_data.inc` are generated from libretro/slang-shaders: crt-guest-advanced, -ntsc and -hd © guest(r), GPL-2.0-or-later; crt-easymode by EasyMode, GPL; crt-beans © 2024 Andrew Duffey, MIT (text in `mednafen/src/drivers/LICENSE_CRT_BEANS_MIT.txt`), with its blue-noise texture by Calinou, CC0. The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify.
 
 — Paul Daniel
