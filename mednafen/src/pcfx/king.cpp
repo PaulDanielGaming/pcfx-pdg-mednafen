@@ -2694,9 +2694,8 @@ static void RebuildUVLUT(const MDFN_PixelFormat &format)
    // CHROMA_GAIN trims residual blue out of saturated reds, which is what
    // turns bright red into crimson. 1.0 is plain BT.601; 255/224 = 1.1384
    // would be the full limited-range-to-full-range chroma correction.
-   // Default 0.96 with pcfx.gamma 0.97, set by side-by-side viewing in
-   // November 2026: red stays clearly stronger than stock Mednafen, without
-   // the heavier look of the earlier 1.08 / 0.85 defaults.
+   // Default 0.93 with pcfx.gamma 0.96, fitted in December 2026 to the
+   // hardware capture (README section 2).
    //
    // Also rounds instead of truncating toward zero (the old FIXME).
    const double CHROMA_GAIN = PCFX_ChromaGain;
