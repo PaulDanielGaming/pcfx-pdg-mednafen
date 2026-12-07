@@ -921,6 +921,12 @@ PC-FX PDG Mednafen : change log
     (Dec 6 2026)
 ----------------------------------------------------------------
 
+  DEFAULT CHANGED (Dec 7 2026)
+    pcfx.shader defaults to none. RAVU is selected with
+    pcfx.shader ravu. The Dec 6 commit made ravu the PC-FX
+    default; on real-world viewing its edges read like a
+    pixel-art scaler, so it is opt-in.
+
   PROBLEM
     Manami Toyota's hair on Wrestler Select still showed stair
     steps at 5x with the NTSC filter on (rgb, sharpness -0.20,
@@ -947,8 +953,7 @@ PC-FX PDG Mednafen : change log
       opengl.cpp/.h     framebuffer object entry points (core
                         or EXT), pass hook after the frame
                         upload
-      video.cpp         "ravu" in the shader list; pcfx.shader
-                        defaults to ravu for the PC-FX only
+      video.cpp         "ravu" in the shader list
     The weight table is 16-bit fixed point in two RGBA8
     columns (no float textures), largest error 6.3e-6.
     Without framebuffer objects Mednafen reports it and reverts
@@ -1075,13 +1080,12 @@ SETTINGS REFERENCE
   pcfx.gamma             0.5-2.0    midtone depth, 1.0 = off,
                                     default 0.96 (fitted to the
                                     hardware capture)
-  pcfx.shader            ravu       PC-FX default (section 15);
-                                    none, or another Mednafen
-                                    shader
+  pcfx.shader            none       default; ravu (section 15)
+                                    or another Mednafen shader
 
-  A cfg from a build before December 2026 holds pcfx.shader
-  none, chroma_gain 0.96, gamma 0.97 and pcfx.ntsc lines. Set
-  or delete the first three; the pcfx.ntsc lines are ignored.
+  A cfg from a build before December 2026 holds chroma_gain
+  0.96, gamma 0.97 and pcfx.ntsc lines. Set or delete the
+  colour lines; the pcfx.ntsc lines are ignored.
 
   WARNING: Mednafen writes EVERY setting back to the cfg on
   exit, including command-line flags. There is no temporary

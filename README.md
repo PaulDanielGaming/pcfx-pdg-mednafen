@@ -223,7 +223,7 @@ Played on the final build with RAVU at 5x: Queen of Queens Disc A (Wrestler Sele
 
 ### Settings
 
-`pcfx.shader ravu` is the PC-FX default. A cfg written by an earlier build holds `pcfx.shader none`. Change that line or delete it. Its `pcfx.ntsc` lines are ignored.
+`pcfx.shader` defaults to `none`. `pcfx.shader ravu` turns RAVU on. The `pcfx.ntsc` lines in a cfg from an earlier build are ignored.
 
 ### Verify it yourself
 
@@ -536,7 +536,7 @@ All in `mednafen.cfg`, no rebuild needed:
 ```
 pcfx.chroma_gain       0.5–2.0    colour purity, 1.0 = plain BT.601, default 0.93 (fitted to hardware, section 2)
 pcfx.gamma             0.5–2.0    midtone depth, 1.0 = off, default 0.96 (fitted to hardware, section 2)
-pcfx.shader            ravu       PC-FX default (section 3); none, or any other Mednafen shader
+pcfx.shader            none       default; ravu (section 3), or any other Mednafen shader
 ```
 
 Drive, CPU, video and sound timing (sections 6 to 10). Defaults are the calibrated values:
@@ -588,7 +588,7 @@ An older cfg may still hold `pcfx.cd_seek_scale 0.5` or `0.6`, `pcfx.vdc_data_wr
 
 Test logs, set in the environment rather than the cfg: `PCFX_DRIVE_LOG=1` prints one line per drive command, reset and read (seek, reset delay, spin-up and idle time charged); `PCFX_LUMA_LOG=1` prints the mean brightness of each frame; `PCFX_PLANE_LOG=1` prints the KING microprogram, RAINBOW and bank state on each change. All three print to standard error.
 
-A cfg written by a build before December 2026 holds `pcfx.shader none`, `pcfx.chroma_gain 0.96`, `pcfx.gamma 0.97` and the `pcfx.ntsc` lines. Set the first three to the values above, or delete them so the defaults apply. The `pcfx.ntsc` lines are ignored.
+A cfg written by a build before December 2026 holds `pcfx.chroma_gain 0.96`, `pcfx.gamma 0.97` and the `pcfx.ntsc` lines. Set the colour lines to the values above, or delete them so the defaults apply. The `pcfx.ntsc` lines are ignored.
 
 **Two warnings.** Mednafen writes every setting back to the cfg on exit, including command-line flags — there is no temporary override. And an unset setting is stored as `name ` with a trailing space that *is* the value separator; stripping trailing whitespace globally makes thousands of lines unparseable.
 
@@ -613,7 +613,7 @@ mednafen/src/drivers/shader.cpp, shader.h, shader_ravu.inc
                                       RAVU passes and weight table (section 3)
 mednafen/src/drivers/opengl.cpp, opengl.h
                                       framebuffer objects, pass hook after the frame upload
-mednafen/src/drivers/video.cpp        "ravu" shader choice, PC-FX default
+mednafen/src/drivers/video.cpp        "ravu" shader choice
 tools/genravu.py                      generates shader_ravu.inc from the mpv shader
 ```
 
