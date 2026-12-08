@@ -1236,7 +1236,7 @@ static void SettingsPanel(const std::string& sys)
  const float list_w = ImGui::GetFontSize() * 13;
  const float foot_h = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
 
- ImGui::BeginChild("pages", ImVec2(list_w, -foot_h), ImGuiChildFlags_Borders);
+ ImGui::BeginChild("pages", ImVec2(list_w, -foot_h), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
  ImGui::TextDisabled("%s", sys_name.c_str());
  if(ImGui::Selectable("Picture", CurPage == PAGE_PICTURE))
   CurPage = PAGE_PICTURE;
@@ -1264,7 +1264,7 @@ static void SettingsPanel(const std::string& sys)
  ImGui::SameLine();
 
  // Page
- ImGui::BeginChild("page", ImVec2(0, -foot_h), ImGuiChildFlags_Borders);
+ ImGui::BeginChild("page", ImVec2(0, -foot_h), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
 
  MThreading::Mutex_Lock(MenuLock);
 
@@ -1314,6 +1314,7 @@ static bool BrowseAllFiles = false;
 static char BrowsePathBuf[1024];
 static int LauncherTab = 0;	// 0 games, 1 settings
 static bool LauncherLoaded = false;
+static bool LauncherFocusFirst = false;	// keyboard focus on the newest recent game
 static const size_t RecentMax = 20;
 
 static std::string LauncherFile(void)
@@ -1412,6 +1413,7 @@ bool Menu_MT_TakeLaunchRequest(std::string* path)
 void Menu_MT_SetLauncher(bool active)
 {
  MT_Launcher = active;
+ LauncherFocusFirst = active;
  MenuOpen.store(active, std::memory_order_release);
 
  if(active && !LauncherLoaded)
@@ -1577,7 +1579,7 @@ static void LauncherGames(void)
   RefreshBrowse();
 
  // Recent games
- ImGui::BeginChild("recent", ImVec2(recent_w, -foot_h), ImGuiChildFlags_Borders);
+ ImGui::BeginChild("recent", ImVec2(recent_w, -foot_h), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
  ImGui::SeparatorText("Recent games");
  if(Recent.empty())
   Note("Games you start appear here.");
@@ -1589,6 +1591,11 @@ static void LauncherGames(void)
   const std::string shown = (sl == std::string::npos) ? r : r.substr(sl + 1);
 
   ImGui::PushID((int)i);
+  if(i == 0 && LauncherFocusFirst)
+  {
+   ImGui::SetKeyboardFocusHere();
+   LauncherFocusFirst = false;
+  }
   if(ImGui::Selectable(shown.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick))
   {
    if(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) || ImGui::IsKeyPressed(ImGuiKey_Space))
@@ -1602,7 +1609,7 @@ static void LauncherGames(void)
  ImGui::SameLine();
 
  // Folder browser
- ImGui::BeginChild("browse", ImVec2(0, -foot_h), ImGuiChildFlags_Borders);
+ ImGui::BeginChild("browse", ImVec2(0, -foot_h), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
  ImGui::SeparatorText("Browse");
 
  ImGui::BeginDisabled(BrowseDir.empty());
@@ -1621,7 +1628,7 @@ static void LauncherGames(void)
  if(!BrowseError.empty())
   ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", BrowseError.c_str());
 
- if(ImGui::BeginChild("entries", ImVec2(0, 0)))
+ if(ImGui::BeginChild("entries", ImVec2(0, 0), ImGuiChildFlags_NavFlattened))
  {
   std::string go_dir;
 
@@ -1733,7 +1740,7 @@ static void MT_BuildUI(void)
   if(ImGui::Button("Quit Mednafen"))
    QuitRequest.store(true);
   ImGui::SameLine();
-  ImGui::TextDisabled("Escape or F4 closes the menu.  Changes are saved at once.");
+  ImGui::TextDisabled("Escape or F4 closes the menu.");
 
   ImGui::Separator();
 

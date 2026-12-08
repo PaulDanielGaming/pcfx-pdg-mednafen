@@ -932,13 +932,11 @@ static bool DoArgs(int argc, char *argv[], char **filename)
         };
 
 	const char *usage_string = _("Usage: %s [OPTION]... [FILE]\n");
+	// No arguments: the built-in game list starts.
 	if(argc <= 1)
 	{
-	 MDFN_Notify(MDFN_NOTICE_ERROR, _("No command-line arguments specified."));
-	 fprintf(stderr, "\n");
-	 fprintf(stderr, usage_string, argv[0]);
-	 fprintf(stderr, _("\tPlease refer to the documentation for option parameters and usage.\n\n"));
-	 return false;
+	 *filename = NULL;
+	 return true;
 	}
 	else
 	{
