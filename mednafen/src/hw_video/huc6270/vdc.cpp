@@ -1847,6 +1847,15 @@ int32 VDC::Reset(void)
  HPhaseCounter = 1;
  VPhaseCounter = 1;
 
+ // HNextEvent was never set before the first HSync(), so the first Run() switched on
+ // whatever the heap held; a value with no case (e.g. HPHASE_LATCH_VBL) left
+ // HPhaseCounter at 0 and hung the emulation thread at power-on.  HPHASE_HDS is the
+ // value zeroed memory gave, the path every working start-up already took.
+ HNextEvent = HPHASE_HDS;
+
+ // Also unset until the first VSYNC; 0 is again what zeroed memory gave.
+ Scanline_from_VSYNC = 0;
+
  sprite_cg_fetch_counter = 0;
 
  mystery_counter = 0;

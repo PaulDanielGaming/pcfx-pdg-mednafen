@@ -29,9 +29,10 @@ Two of them are correctness bugs in Mednafen's PC-FX core that had gone unfound 
 8. [Console-measured CPU and video timing](#8-console-measured-cpu-and-video-timing-2026-11-29) — diagnostic disc D3
 9. [Console-measured port, video and sound timing (2026-11-30)](#9-console-measured-port-video-and-sound-timing-2026-11-30), diagnostic disc D4
 10. [Console-measured CPU, video, sound and drive timing (2026-11-30)](#10-console-measured-cpu-video-sound-and-drive-timing-from-diagnostic-disc-d5-2026-11-30), diagnostic disc D5
-11. [Settings](#settings)
-12. [Files changed and building](#files-changed)
-13. [What was ruled out](#what-was-ruled-out)
+11. [Power-on hang fix](#11-power-on-hang-fix-huc6270vdccpp), uninitialised VDC phase
+12. [Settings](#settings)
+13. [Files changed and building](#files-changed)
+14. [What was ruled out](#what-was-ruled-out)
 
 ---
 
@@ -583,6 +584,14 @@ Tests 10 (LFO), 11 (ADPCM), 19 (RAINBOW hold through DMA), the picture of test 0
 
 ---
 
+## 11. Power-on hang fix (`huc6270/vdc.cpp`)
+
+Some launches hung at power-on with a black window, the emulation thread at full CPU and Mednafen unable to close, on 7 of 24 test launches of Queen of Queens Disc A. The cause is stock pceDev code. `VDC::Reset()` sets `HPhase` and `HPhaseCounter` but not `HNextEvent`, which `HSync()` sets first, so the first `Run()` after power-on reaches the `HPhaseCounter <= 0` loop with `HNextEvent` holding whatever the heap gave the new VDC object. A value with no case in the switch leaves `HPhaseCounter` at 0 and the loop never ends. Zeroed memory gives `HPHASE_HDS`, which works, so most launches started. Every hung launch stopped at the switch (`vdc.cpp:755`), and with the heap filled with 01H bytes (`MALLOC_PERTURB_=254`) the old build hung on every launch.
+
+`Reset()` now sets `HNextEvent` to `HPHASE_HDS`, the value every working start-up had, and `Scanline_from_VSYNC` to 0, also unset until the first VSYNC. 24 launches without a hang, 12 of them with the heap filled; the input-movie replays of Queen of Queens, Zenki FX, Far East of Eden and Battle Heat play as before. The PC Engine module uses the same VDC code and gets the same fix, untested there.
+
+---
+
 ## Settings
 
 All in `mednafen.cfg`, no rebuild needed:
@@ -665,7 +674,8 @@ mednafen/src/cdrom/scsicd.cpp         seek latency, drive read-ahead, reset and 
 mednafen/src/hw_cpu/v810/v810_cpu.cpp, v810_cpu.h, v810_oploop.inc
                                       V810 flag-use stall, MUL and DIV clocks (PC-FX only)
 mednafen/src/hw_video/huc6270/vdc.cpp, vdc.h
-                                      sprite limits from the line's timing (PC-FX only)
+                                      sprite limits from the line's timing (PC-FX only),
+                                      power-on hang fix (section 11)
 mednafen/src/drivers/shader.cpp, shader.h, shader_ravu.inc
                                       RAVU passes and weight table (section 3)
 mednafen/src/drivers/shader_crt.inc, shader_crt_data.inc

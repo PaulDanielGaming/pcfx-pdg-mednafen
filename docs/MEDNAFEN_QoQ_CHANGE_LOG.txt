@@ -41,6 +41,7 @@ PC-FX PDG Mednafen : change log
          video, sound and drive         king.cpp, king.h,
          timing                         scsicd.cpp,
                                         soundbox.cpp, pcfx.cpp
+     11. power-on hang fix              huc6270/vdc.cpp
 
   The seek latency derives from David Shadoff's PC Engine CD
   work — it reuses the existing get_pce_cd_seek_ms model. Two
@@ -48,6 +49,7 @@ PC-FX PDG Mednafen : change log
   (gameblabla), one resting on a hardware measurement by David
   Shadoff. Section 8 has the details. Section 9 covers item 7,
   section 10 item 8, section 11 item 9 and section 12 item 10.
+  Section 18 covers item 11.
   Sections 15 to 17 cover item 5; section 15 also covers
   the colour recalibration.
 
@@ -1140,6 +1142,44 @@ PC-FX PDG Mednafen : change log
     East of Eden (intro, title, player select, fights) and
     Battle Heat (intro, player select, fights). Linux and
     Windows builds clean.
+
+================================================================
+18. VDC POWER-ON HANG (Dec 7 2026)
+----------------------------------------------------------------
+
+  PROBLEM
+    Some launches hung at power-on: black window, the emulation
+    thread at full CPU, Mednafen unable to close. 7 of 24 test
+    launches of Queen of Queens Disc A on this build.
+
+  CAUSE
+    huc6270/vdc.cpp, stock pceDev code. VDC::Reset() sets
+    HPhase and HPhaseCounter but not HNextEvent, which HSync()
+    sets first. The first Run() after power-on reaches the
+    HPhaseCounter <= 0 loop with HNextEvent holding whatever
+    the heap gave the new VDC object. A value with no case in
+    the switch (HPHASE_LATCH_VBL, or anything outside the enum)
+    leaves HPhaseCounter at 0 and the loop never ends. Zeroed
+    memory gives HPHASE_HDS, which works, so most launches
+    started. Every hung launch stopped at vdc.cpp:755, the
+    switch. With the heap filled with 01H bytes
+    (MALLOC_PERTURB_=254) the old build hung on every launch.
+
+  FIX
+    Reset() sets HNextEvent to HPHASE_HDS, the value every
+    working start-up had (read at Reset() with gdb in three
+    normal launches), and Scanline_from_VSYNC to 0, also unset
+    until the first VSYNC.
+
+  RESULT
+    24 launches without a hang, 12 of them with the heap filled
+    with 01H bytes (36 more without a hang before the
+    Scanline_from_VSYNC line was added). Replays of the input
+    movies of section 16 with crt_easymode at 810x580: Queen of
+    Queens Disc A, Zenki FX, Far East of Eden and Battle Heat
+    play as before. Linux and Windows builds clean. The PC
+    Engine module uses the same VDC code and gets the same fix;
+    untested there, as no PC Engine game was available.
 
 ================================================================
 SETTINGS REFERENCE
