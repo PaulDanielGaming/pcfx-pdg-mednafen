@@ -237,6 +237,7 @@ Five CRT shaders from the libretro [slang-shaders](https://github.com/libretro/s
 
 How they run:
 
+- `tools/gencrtdesc.py` reads the `#pragma parameter` lines of the same shaders and writes `shader_crt_desc.inc`, which holds each parameter's description, range, step and place in the shader's own order for the built-in menu (section 12).
 - `tools/gencrt.py` cross-compiles every pass from slang to GLSL 1.30 with [librashader](https://github.com/SnowflakePowered/librashader) 0.12.1 and writes `shader_crt_data.inc`, which holds the shaders, each preset's pass settings, its parameter values and its lookup textures, zlib-compressed (357 KB in the executable). Nothing is loaded from disk at run time.
 - `shader_crt.inc` runs a preset the way librashader does: per-pass scale (source, viewport, absolute, original), nearest or linear sampling, wrap mode, 8-bit or half-float targets, mipmapped inputs, feedback textures, frame history, aliases, lookup textures and the standard uniforms (`MVP`, `SourceSize`, `OriginalSize`, `OutputSize`, `FrameCount` and others). The last pass draws straight into the window.
 - The presets use their authors' parameters except where the calibration below changes them. `crt_guest_ntsc` also sets `cust_artifacting` and `cust_fringing` to 0, which removes the composite-only artifacts as an S-Video connection does.
@@ -597,9 +598,13 @@ Some launches hung at power-on with a black window, the emulation thread at full
 
 Settings are changed from inside Mednafen, during a game, with no editing of `mednafen.cfg` and no separate front end. The menu is drawn over the game picture with Dear ImGui 1.93.1 (MIT, in `mednafen/src/drivers/imgui`) and needs the OpenGL video driver. Keyboard and mouse both work throughout.
 
-**In a game.** F4 (`command.toggle_menu`) opens the menu and pauses the game. Escape, F4 or Resume game closes it. With "Game keeps running" ticked, the game runs behind the menu without input, so colour changes show as they are made. The pages:
+**In a game.** F4 (`command.toggle_menu`) opens the menu and pauses the game. Escape, F4 or Resume game closes it. With "Game keeps running" ticked, the game runs behind the menu without input, so colour changes show as they are made.
 
-- Picture: the shader, the options of the selected CRT preset beside the build's calibrated values (section 3), scaling and display. Picking a shader sets up its calibrated values with it: the CRT preset's own parameters with no overrides, no Mednafen scanlines, special scaler or temporal blur on top, and the colour defaults the presets were fitted on (section 2).
+**Scanlines switch.** One switch turns scanlines on or off whichever shader is in use. It sits on the menu's top bar and at the top of the Picture page, and Shift+F4 (`command.toggle_scanlines`) does the same during play without the menu. Off turns off every source: Mednafen's own (`<system>.scanlines`), Goat's (`shader.goat.slen`) and the CRT preset's own (Guest `no_scanlines`, Easymode `SCANLINE_STRENGTH`). On turns on the shader's own: a CRT preset's at its calibrated value, Goat's, or with any other shader Mednafen's at `menu.scanline_level` % (default 30; turning the switch off remembers the strength in use). CRT Beans always draws scanlines, and the switch says so.
+
+The pages:
+
+- Picture: the shader, the options of the selected CRT preset beside the build's calibrated values (section 3), scaling and display. The CRT options start with the main controls of that preset: Scanlines and Mask on or off, with mask strength, sharpness, brightness and the like as sliders. Every parameter of the preset follows, under the shader author's own name and range, grouped as the shader groups them. A changed value shows in blue, and clicking its calibrated value puts it back. When Mednafen's own scanlines are on as well, the page says so and offers to turn them off. Picking a shader sets up its calibrated values with it: the CRT preset's own parameters with no overrides, no Mednafen scanlines, special scaler or temporal blur on top, and the colour defaults the presets were fitted on (section 2).
 - Colour (PC-FX): `pcfx.chroma_gain` and `pcfx.gamma`, which now take effect while a game runs.
 - Accuracy (PC-FX): the hardware-measured settings of sections 6 to 10, in five groups (CD drive, V810 CPU, memory and K-BUS, video chips, sound). One switch turns the CD seek latency and drive timing on with every CD drive setting at its calibrated value, or off with stock Mednafen's behaviour (no seek delay, 64 KB buffer, no read-ahead, no reset or spin-up delays). Each other group has a button that restores its calibrated values.
 - All settings: every setting of every system, by section, with a search box.
@@ -610,9 +615,7 @@ Each change is applied by the emulation thread, video or sound is re-initialised
 
 **Game list.** Started without a game, Mednafen opens a game list with the recent games (up to 20), a folder browser that shows folders and the file types the build loads, and the settings pages on a second tab. A double-click or Enter starts a game. After a game started from the list, the exit key and Close game in the menu go back to the list. Started with a game on the command line, Mednafen behaves as before. The last folder and the recent games are kept in `pdg_launcher.txt` in the Mednafen folder.
 
-The CRT parameters are listed under the names the presets use, without descriptions.
-
-Tested on Linux (Xvfb, Mesa llvmpipe): every page; each shader selected from the menu during a game; the calibrated set applied on picking a shader over hand-set scanlines, colour and CRT parameters; the CD timing switch off, on and after a hand change; CRT parameter, colour and fullscreen changes; the override marker; the game list with the recent list, the folder browser, the exit key and Close game; a game on the command line. The input-movie replays of Queen of Queens Disc A, Zenki FX, Far East of Eden and Battle Heat play as before. The Windows build compiles with every system; it has not been run on Windows. The Windows package holds `mednafen.exe`, `SDL2.dll` (its only other DLL) and the licences.
+Tested on Linux (Xvfb, Mesa llvmpipe): every page; the Scanlines switch and Shift+F4 with no shader, Easymode, Guest, Guest NTSC, Goat and Beans (settings written and the picture checked); the CRT main controls of Easymode, Guest, Guest HD and Beans (scanlines and mask off and on again, sliders, step buttons, putting back a calibrated value, turning off Mednafen's scanlines from the warning); each shader selected from the menu during a game; the calibrated set applied on picking a shader over hand-set scanlines, colour and CRT parameters; the CD timing switch off, on and after a hand change; CRT parameter, colour and fullscreen changes; the override marker; the game list with the recent list, the folder browser, the exit key and Close game; a game on the command line. The input-movie replays of Queen of Queens Disc A, Zenki FX, Far East of Eden and Battle Heat play as before. The Windows build compiles with every system; it has not been run on Windows. The Windows package holds `mednafen.exe`, `SDL2.dll` (its only other DLL) and the licences.
 
 ---
 
@@ -719,6 +722,7 @@ mednafen/src/drivers/Makefile.am, Makefile.in
                                       menu and Dear ImGui sources
 tools/genravu.py                      generates shader_ravu.inc from the mpv shader
 tools/gencrt.py                       generates shader_crt_data.inc from libretro slang presets
+tools/gencrtdesc.py                   generates shader_crt_desc.inc (parameter names and ranges for the menu)
 ```
 
 Section 8 also changes `pcfx.cpp` (work RAM cost, VRAM write pace), `mem-handler.inc` (BIOS ROM cost), `io-handler.inc` (HuC6261 read cost) and `king.cpp` (field flag).

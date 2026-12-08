@@ -1190,6 +1190,7 @@ enum CommandKey
         CK_DEVICE_SELECT12,
 
 	CK_TOGGLE_MENU,
+	CK_TOGGLE_SCANLINES,
 
 	_CK_COUNT
 };
@@ -1331,6 +1332,7 @@ static const COKE CKeys[_CK_COUNT]	=
         CKEYDEF( "device_select12", "Select virtual device on virtual input port 12", 0, MK_CK_CTRL_SHIFT(KP_2) ),
 
 	CKEYDEF( "toggle_menu", "Open the built-in menu", CKEYDEF_BYPASSKEYZEROING, MK_CK(F4) ),
+	CKEYDEF( "toggle_scanlines", "Turn scanlines on or off, whichever shader is in use", 0, MK_CK_SHIFT(F4) ),
 };
 #undef CKEYDEF_BYPASSKEYZEROING
 #undef CKEYDEF_DANGEROUS
@@ -1742,6 +1744,9 @@ static void CheckCommandKeys(void)
    else if(!MDFNDnetplay && !Netplay_IsTextInput() && !CheatIF_Active() && !Debugger_IsActive())
     Menu_GT_Open();
   }
+
+  if(CK_Check(CK_TOGGLE_SCANLINES))
+   Menu_GT_ToggleScanlines();
 
   if(CK_Check(CK_TOGGLE_HELP))
    Help_Toggle();

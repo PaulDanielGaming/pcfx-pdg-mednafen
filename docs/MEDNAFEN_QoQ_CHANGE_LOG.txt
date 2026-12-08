@@ -1269,6 +1269,58 @@ PC-FX PDG Mednafen : change log
     and Battle Heat play as before. Windows build with every
     system compiles; not run on Windows.
 
+  FOLLOW-UP: CRT OPTIONS IN PLAIN WORDS
+    The CRT parameters were listed by their internal names
+    (SCANLINE_STRENGTH and so on), one long table with no ranges,
+    so turning off a preset's scanlines meant knowing the name.
+    tools/gencrtdesc.py now reads each preset's "#pragma
+    parameter" lines from the slang-shaders commit of
+    tools/gencrt.py and writes shader_crt_desc.inc with each
+    description, minimum, maximum, step and the shader's own order, with the
+    shaders' placeholder parameters marked as headings, notes or
+    dividers. The CRT options show:
+      Main controls per preset. Guest (all three): Scanlines on
+      or off (no_scanlines 0 or 1), Mask on or off (shadowMask
+      -1 when off), mask strength, sharpness, brightness,
+      saturation, glow, curve side to side and top to bottom.
+      Easymode: Scanlines and Mask on or off, scanline and mask
+      strength, sharpness, brightness. Beans: Mask on or off,
+      beam size, sharpness (bandwidth), glow, composite video.
+      Ticking a box back on restores the calibrated value.
+      Every parameter, folded away: the author's description,
+      a slider within the author's range with step buttons,
+      the calibrated value as a button that puts it back.
+      A warning with a button when <system>.scanlines is not 0
+      under a CRT preset, since those draw on top.
+    Clearer labels for scaling and display settings; choice
+    lists without trailing full stops.
+    Tested on Linux: Easymode scanlines off (picture checked)
+    and on again with the override removed; mask step buttons,
+    a slider drag and the calibrated buttons; Guest scanlines
+    and mask off (picture checked) and on again; the warning's
+    button set pcfx.scanlines 0; Guest HD and Beans pages.
+
+  FOLLOW-UP: ONE SCANLINES SWITCH FOR EVERY SHADER
+    Scanlines came from three places (Mednafen's
+    <system>.scanlines, Goat's shader.goat.slen and each CRT
+    preset's own parameter), each turned off somewhere else.
+    One switch now covers all of them, on the menu's top bar
+    and at the top of the Picture page, and Shift+F4
+    (command.toggle_scanlines, new, a key Mednafen left free)
+    does the same during play with an on-screen message.
+      Off: <system>.scanlines 0, Goat slen 0, Guest
+      no_scanlines 1, Easymode SCANLINE_STRENGTH 0.
+      On: the shader's own at its calibrated value, Goat slen
+      1, or with any other shader <system>.scanlines at
+      menu.scanline_level (new, 1 to 100, default 30).
+      Turning off remembers Mednafen's strength in that
+      setting. CRT Beans draws scanlines with every setting,
+      so there the switch and key say so.
+    Tested on Linux with no shader, Easymode, Guest, Guest NTSC,
+    Goat and Beans, from the switch and from Shift+F4: the
+    settings written each way, the picture with and without
+    scanlines, F4 alone still opening the menu.
+
 ================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------

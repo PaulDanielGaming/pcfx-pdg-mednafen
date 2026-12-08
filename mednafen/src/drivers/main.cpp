@@ -142,6 +142,7 @@ static const MDFNSetting_EnumList FPSPos_List[] =
 static const MDFNSetting DriverSettings[] =
 {
   { "menu.scale", MDFNSF_NOFLAGS, gettext_noop("Size of the built-in menu."), gettext_noop("0 follows the display's scaling (on Windows, the Scale setting under Settings > Display). 1 is 100%, 1.5 is 150% and so on."), MDFNST_FLOAT, "0", "0", "4" },
+  { "menu.scanline_level", MDFNSF_NOFLAGS, gettext_noop("Strength of Mednafen's own scanlines when the menu's Scanlines switch turns them on."), gettext_noop("In %, as <system>.scanlines.  Used with shaders that draw no scanlines of their own.  Turning the switch off remembers the strength in use."), MDFNST_UINT, "30", "1", "100" },
 
   { "input.joystick.global_focus", MDFNSF_NOFLAGS, gettext_noop("Update physical joystick(s) internal state in Mednafen even when Mednafen lacks OS focus."), NULL, MDFNST_BOOL, "1" },
   { "input.joystick.axis_threshold", MDFNSF_NOFLAGS, gettext_noop("Analog axis binary press detection threshold."), gettext_noop("Threshold for detecting a digital-like \"button\" press on analog axis, in percent."), MDFNST_FLOAT, "75", "0", "100" },

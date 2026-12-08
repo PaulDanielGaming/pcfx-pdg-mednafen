@@ -829,7 +829,9 @@ static void SettingRow(const MDFNCS& cs, const char* label = nullptr)
 	  if(EqualNoCase(e->string, cur.c_str()))
 	   sel = e;
 
-	 std::string preview = sel ? (sel->description ? std::string(sel->description) : std::string(sel->string)) : cur;
+	 // Choice descriptions are sentences; as list entries they read better without the full stop.
+ auto NoStop = [](const char* t) { std::string r(t); if(r.size() > 1 && r.back() == '.' && r[r.size() - 2] != '.') r.pop_back(); return r; };
+ std::string preview = sel ? (sel->description ? NoStop(sel->description) : std::string(sel->string)) : cur;
 
 	 if(ImGui::BeginCombo("##v", preview.c_str(), ImGuiComboFlags_HeightLarge))
 	 {
@@ -839,7 +841,7 @@ static void SettingRow(const MDFNCS& cs, const char* label = nullptr)
 	    continue;
 
 	   ImGui::PushID(e->string);
-	   if(ImGui::Selectable(e->description, e == sel))
+	   if(ImGui::Selectable(NoStop(e->description).c_str(), e == sel))
 	    SetValue(cs, e->string);
 
 	   if(e == sel)
@@ -976,97 +978,679 @@ static std::map<std::string, std::string> ParseParams(const std::string& s)
  return ret;
 }
 
+//
+// CRT options.  Every parameter carries the shader author's own description and range
+// (shader_crt_desc.inc, from the "#pragma parameter" lines), is shown in the order and
+// groups the shaders declare, and each preset has a short set of main controls on top.
+//
+#include "shader_crt_desc.inc"
+
+struct CRT_DescSet
+{
+ const CRT_ParamInfo* info;
+ const unsigned short* order;
+ unsigned count;
+};
+
+// In the order of CRT_PresetNames.
+static const CRT_DescSet CRT_Desc[] =
+{
+ { crt_guest_ntsc_info, crt_guest_ntsc_order, sizeof(crt_guest_ntsc_info) / sizeof(crt_guest_ntsc_info[0]) },
+ { crt_guest_info, crt_guest_order, sizeof(crt_guest_info) / sizeof(crt_guest_info[0]) },
+ { crt_guest_hd_info, crt_guest_hd_order, sizeof(crt_guest_hd_info) / sizeof(crt_guest_hd_info[0]) },
+ { crt_easymode_info, crt_easymode_order, sizeof(crt_easymode_info) / sizeof(crt_easymode_info[0]) },
+ { crt_beans_info, crt_beans_order, sizeof(crt_beans_info) / sizeof(crt_beans_info[0]) },
+};
+static_assert(sizeof(CRT_Desc) / sizeof(CRT_Desc[0]) == sizeof(CRT_PresetNames) / sizeof(CRT_PresetNames[0]), "CRT_Desc and CRT_PresetNames differ");
+
+// A main control: a slider, or an on/off box that writes off_value when unticked and the
+// calibrated value (or on_value, when the calibrated value is itself "off") when ticked.
+// "param" may list several names separated by '|'; the first one the preset has is used.
+struct CRT_MainControl
+{
+ const char* label;
+ const char* param;
+ bool toggle;
+ double off_value;
+ double on_value;
+ const char* help;
+};
+
+static const CRT_MainControl CRT_MainGuest[] =
+{
+ { "Scanlines", "no_scanlines", true, 1.0, 0.0, "Untick for a picture without scanlines." },
+ { "Mask", "shadowMask", true, -1.0, 0.0, "The phosphor pattern of a CRT screen.  Untick to turn it off." },
+ { "Mask strength", "maskstr", false, 0, 0, "How strong the phosphor pattern is." },
+ { "Sharpness", "h_sharp|HSHARP", false, 0, 0, "Higher is sharper, lower is softer." },
+ { "Brightness", "pre_bb", false, 0, 0, "1 leaves the brightness as it is." },
+ { "Saturation", "wp_saturation", false, 0, 0, "1 leaves the colours as they are." },
+ { "Glow", "glow", false, 0, 0, "Light spreading around bright areas.  0 is off." },
+ { "Curve, side to side", "warpX", false, 0, 0, "Bends the picture like a curved CRT.  0 is flat; the shader suggests 0.03." },
+ { "Curve, top to bottom", "warpY", false, 0, 0, "Bends the picture like a curved CRT.  0 is flat; the shader suggests 0.04." },
+};
+
+static const CRT_MainControl CRT_MainEasymode[] =
+{
+ { "Scanlines", "SCANLINE_STRENGTH", true, 0.0, 1.0, "Untick for a picture without scanlines." },
+ { "Scanline strength", "SCANLINE_STRENGTH", false, 0, 0, "How dark the gaps between lines are.  0 is off." },
+ { "Mask", "MASK_STRENGTH", true, 0.0, 0.3, "The phosphor pattern of a CRT screen.  Untick to turn it off." },
+ { "Mask strength", "MASK_STRENGTH", false, 0, 0, "How strong the phosphor pattern is.  0 is off." },
+ { "Sharpness", "SHARPNESS_H", false, 0, 0, "Higher is sharper, lower is softer." },
+ { "Brightness", "BRIGHT_BOOST", false, 0, 0, "1 leaves the brightness as it is." },
+};
+
+static const CRT_MainControl CRT_MainBeans[] =
+{
+ { "Mask", "MaskType", true, 0.0, 1.0, "The phosphor pattern of a CRT screen.  Untick to turn it off." },
+ { "Beam size", "MaxSpotSize", false, 0, 0, "This preset always draws scanlines.  A larger beam closes the gaps between them." },
+ { "Sharpness", "Cutoff", false, 0, 0, "The picture's bandwidth in MHz.  Higher is sharper." },
+ { "Glow", "GlowAmount", false, 0, 0, "Light spreading around bright areas.  0 is off." },
+ { "Composite video", "YIQ", true, 0.0, 1.0, "Tick for the colour blur of a composite connection, untick for RGB." },
+};
+
 static char CRTFilter[64];
+
+static int CRT_FindParam(unsigned which, const char* names)
+{
+ const unsigned count = CRT_PresetParamCount(which);
+ const char* p = names;
+
+ while(*p)
+ {
+  const char* end = strchr(p, '|');
+  const size_t len = end ? (size_t)(end - p) : strlen(p);
+
+  for(unsigned i = 0; i < count; i++)
+  {
+   const char* n = CRT_PresetParamName(which, i);
+
+   if(strlen(n) == len && !memcmp(n, p, len))
+    return i;
+  }
+
+  p += len + (end ? 1 : 0);
+ }
+
+ return -1;
+}
+
+static int CRT_Decimals(double v)
+{
+ for(int d = 0; d < 4; d++)
+ {
+  const double m = pow(10.0, d);
+
+  if(fabs(v * m - llround(v * m)) < 1e-4)
+   return d;
+ }
+
+ return 4;
+}
+
+// A slider within the shader's own range, with - and + buttons that move one step.
+// Returns true once a change is finished (the slider is let go, or a button is pressed).
+static bool CRT_ValueEdit(double* v, const CRT_ParamInfo& pi, double defv)
+{
+ const ImGuiID id = ImGui::GetID("##val");
+ const double lo = std::min<double>({ (double)pi.min, defv, *v });
+ const double hi = std::max<double>({ (double)pi.max, defv, *v });
+ const double step = (pi.step > 0) ? pi.step : (hi - lo) / 100;
+ const int digits = std::max(CRT_Decimals(step), std::min(CRT_Decimals(*v), 3));
+ char fmt[16];
+ bool done = false;
+ auto it = HeldEdits.find(id);
+
+ if(it != HeldEdits.end())
+  *v = it->second;
+
+ snprintf(fmt, sizeof(fmt), "%%.%df", digits);
+
+ const float bw = ImGui::GetFrameHeight();
+ const float sp = ImGui::GetStyle().ItemInnerSpacing.x;
+
+ if(ImGui::Button("-", ImVec2(bw, 0)))
+ {
+  *v = std::max(lo, *v - step);
+  done = true;
+ }
+ ImGui::SameLine(0, sp);
+ ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - bw - sp, bw * 3));
+ if(ImGui::SliderScalar("##val", ImGuiDataType_Double, v, &lo, &hi, fmt, ImGuiSliderFlags_AlwaysClamp))
+  HeldEdits[id] = *v;
+ const bool active = ImGui::IsItemActive();
+ ImGui::SameLine(0, sp);
+ if(ImGui::Button("+", ImVec2(bw, 0)))
+ {
+  *v = std::min(hi, *v + step);
+  done = true;
+ }
+
+ if(!done && !active)
+ {
+  it = HeldEdits.find(id);
+
+  if(it != HeldEdits.end())
+  {
+   *v = it->second;
+   HeldEdits.erase(it);
+   done = true;
+  }
+ }
+
+ if(done)
+ {
+  // Keep to the precision shown, so a slider can land exactly on a value.
+  const double m = pow(10.0, digits);
+
+  *v = std::round(*v * m) / m;
+  HeldEdits.erase(id);
+ }
+
+ return done;
+}
+
+static void CRT_Commit(const MDFNCS& pcs, const std::map<std::string, std::string>& over)
+{
+ std::string s;
+
+ for(auto const& o : over)
+ {
+  if(!s.empty())
+   s += ' ';
+  s += o.first + "=" + o.second;
+ }
+
+ SetValue(pcs, s);
+}
+
+static void CRT_Set(const MDFNCS& pcs, std::map<std::string, std::string>& over, const char* name, double v, double defv)
+{
+ if(fabs(v - defv) < 1e-6)
+  over.erase(name);
+ else
+  over[name] = FormatDouble(v);
+
+ CRT_Commit(pcs, over);
+}
+
+static void CRT_Label(const char* text, bool changed)
+{
+ ImGui::AlignTextToFramePadding();
+
+ if(changed)
+  ImGui::TextColored(ImVec4(0.55f, 0.8f, 1.0f, 1.0f), "%s", text);
+ else
+  ImGui::TextUnformatted(text);
+}
+
+// The calibrated value, as a button that puts it back.
+static void CRT_CalibratedCell(const MDFNCS& pcs, std::map<std::string, std::string>& over, const char* name, double defv, bool changed)
+{
+ const std::string t = FormatDouble(defv);
+
+ ImGui::BeginDisabled(!changed);
+ if(ImGui::SmallButton(t.c_str()))
+ {
+  over.erase(name);
+  CRT_Commit(pcs, over);
+ }
+ ImGui::EndDisabled();
+ if(changed && ImGui::BeginItemTooltip())
+ {
+  ImGui::Text("Back to the calibrated value, %s", t.c_str());
+  ImGui::EndTooltip();
+ }
+}
+
+static bool CRT_BeginTable(const char* id, const char* first, float height = 0)
+{
+ ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_PadOuterX;
+
+ if(height > 0)
+  flags |= ImGuiTableFlags_ScrollY;
+
+ if(!ImGui::BeginTable(id, 3, flags, ImVec2(0, height)))
+  return false;
+
+ if(height > 0)
+  ImGui::TableSetupScrollFreeze(0, 1);
+ ImGui::TableSetupColumn(first, ImGuiTableColumnFlags_WidthStretch, 0.42f);
+ ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.46f);
+ ImGui::TableSetupColumn("Calibrated", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Calibrated").x);
+ ImGui::TableHeadersRow();
+ return true;
+}
+
+static void CRT_MainControlsFor(unsigned which, const CRT_MainControl** mc, size_t* count)
+{
+ if(!strcmp(CRT_PresetNames[which], "crt_easymode"))
+  *mc = CRT_MainEasymode, *count = sizeof(CRT_MainEasymode) / sizeof(CRT_MainEasymode[0]);
+ else if(!strcmp(CRT_PresetNames[which], "crt_beans"))
+  *mc = CRT_MainBeans, *count = sizeof(CRT_MainBeans) / sizeof(CRT_MainBeans[0]);
+ else
+  *mc = CRT_MainGuest, *count = sizeof(CRT_MainGuest) / sizeof(CRT_MainGuest[0]);
+}
+
+static void CRT_MainControls(const MDFNCS& pcs, std::map<std::string, std::string>& over, unsigned which)
+{
+ const CRT_MainControl* mc;
+ size_t mc_count;
+
+ CRT_MainControlsFor(which, &mc, &mc_count);
+
+ if(!CRT_BeginTable("crtmain", "Main controls"))
+  return;
+
+ for(size_t i = 0; i < mc_count; i++)
+ {
+  const CRT_MainControl& c = mc[i];
+  const int pi = CRT_FindParam(which, c.param);
+
+  if(pi < 0)
+   continue;
+
+  const char* name = CRT_PresetParamName(which, pi);
+  const double defv = CRT_PresetParamDefault(which, pi);
+  auto it = over.find(name);
+  const bool changed = (it != over.end());
+  double v = changed ? strtod(it->second.c_str(), nullptr) : defv;
+
+  ImGui::PushID((int)i);
+  ImGui::TableNextRow();
+  ImGui::TableSetColumnIndex(0);
+  CRT_Label(c.label, changed);
+  if(ImGui::BeginItemTooltip())
+  {
+   ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
+   ImGui::TextUnformatted(c.help);
+   ImGui::TextDisabled("Shader parameter %s: %s", name, CRT_Desc[which].info[pi].desc);
+   ImGui::PopTextWrapPos();
+   ImGui::EndTooltip();
+  }
+
+  ImGui::TableSetColumnIndex(1);
+  if(c.toggle)
+  {
+   bool on = fabs(v - c.off_value) > 1e-6;
+
+   if(ImGui::Checkbox(on ? "On###t" : "Off###t", &on))
+   {
+    const double on_v = (fabs(defv - c.off_value) > 1e-6) ? defv : c.on_value;
+
+    CRT_Set(pcs, over, name, on ? on_v : c.off_value, defv);
+   }
+  }
+  else
+  {
+   if(CRT_ValueEdit(&v, CRT_Desc[which].info[pi], defv))
+    CRT_Set(pcs, over, name, v, defv);
+  }
+
+  ImGui::TableSetColumnIndex(2);
+  if(!c.toggle)
+   CRT_CalibratedCell(pcs, over, name, defv, changed);
+  ImGui::PopID();
+ }
+
+ ImGui::EndTable();
+}
+
+static void CRT_AllParameters(const MDFNCS& pcs, std::map<std::string, std::string>& over, unsigned which)
+{
+ const CRT_DescSet& ds = CRT_Desc[which];
+
+ ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+ ImGui::InputTextWithHint("##crtfilter", "Find a parameter", CRTFilter, sizeof(CRTFilter));
+ ImGui::SameLine();
+ ImGui::TextDisabled("Point at a name for more about it.");
+
+ if(!CRT_BeginTable("crtparams", "Parameter", ImGui::GetFontSize() * 20))
+  return;
+
+ bool heading_pending = false;
+ const char* heading = nullptr;
+
+ for(unsigned oi = 0; oi < ds.count; oi++)
+ {
+  const unsigned i = ds.order[oi];
+  const CRT_ParamInfo& pi = ds.info[i];
+  const char* name = CRT_PresetParamName(which, i);
+
+  if(pi.kind == 3)
+   continue;
+
+  if(pi.kind == 1)
+  {
+   heading = pi.desc;
+   heading_pending = true;
+   continue;
+  }
+
+  if(CRTFilter[0] && !ContainsNoCase(pi.desc, CRTFilter) && !ContainsNoCase(name, CRTFilter))
+   continue;
+
+  if(heading_pending)
+  {
+   ImGui::TableNextRow();
+   ImGui::TableSetColumnIndex(0);
+   ImGui::Spacing();
+   ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram), "%s", heading);
+   heading_pending = false;
+  }
+
+  ImGui::PushID(i);
+  ImGui::TableNextRow();
+  ImGui::TableSetColumnIndex(0);
+
+  if(pi.kind == 2)
+  {
+   ImGui::TextDisabled("%s", pi.desc);
+   ImGui::PopID();
+   continue;
+  }
+
+  const double defv = CRT_PresetParamDefault(which, i);
+  auto it = over.find(name);
+  const bool changed = (it != over.end());
+  double v = changed ? strtod(it->second.c_str(), nullptr) : defv;
+
+  CRT_Label(pi.desc[0] ? pi.desc : name, changed);
+  if(ImGui::BeginItemTooltip())
+  {
+   ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
+   ImGui::TextUnformatted(pi.desc);
+   ImGui::PopTextWrapPos();
+   ImGui::TextDisabled("Shader parameter %s", name);
+   ImGui::TextDisabled("Range %s to %s, in steps of %s", FormatDouble(pi.min).c_str(), FormatDouble(pi.max).c_str(), FormatDouble(pi.step).c_str());
+   ImGui::EndTooltip();
+  }
+
+  ImGui::TableSetColumnIndex(1);
+  if(CRT_ValueEdit(&v, pi, defv))
+   CRT_Set(pcs, over, name, v, defv);
+
+  ImGui::TableSetColumnIndex(2);
+  CRT_CalibratedCell(pcs, over, name, defv, changed);
+  ImGui::PopID();
+ }
+
+ ImGui::EndTable();
+}
 
 static void CRTOptions(const std::string& sys, unsigned which)
 {
  const std::string pname = sys + ".shader." + CRT_PresetNames[which] + ".params";
  const MDFNCS* pcs = FindSetting(pname.c_str());
 
- if(!pcs)
+ if(!pcs || which >= sizeof(CRT_Desc) / sizeof(CRT_Desc[0]) || CRT_Desc[which].count != CRT_PresetParamCount(which))
   return;
 
- const std::string cur = CurValue(*pcs);
- std::map<std::string, std::string> over = ParseParams(cur);
- const unsigned count = CRT_PresetParamCount(which);
+ std::map<std::string, std::string> over = ParseParams(CurValue(*pcs));
 
- Note("Each value starts at the build's calibrated setting, shown on the right.  A changed value is saved as an override, in blue; setting it back to the calibrated value removes it, and \"All calibrated\" removes them all.  The picture behind the menu updates after each change.");
+ // Mednafen's own scanlines draw on top of the shader's, so point them out when on.
+ if(const MDFNCS* sl = FindSetting((sys + ".scanlines").c_str()))
+ {
+  if(strtod(CurValue(*sl).c_str(), nullptr) != 0)
+  {
+   ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.4f, 1.0f));
+   ImGui::TextWrapped("Mednafen's own scanlines are on as well, drawn on top of the shader's.");
+   ImGui::PopStyleColor();
+   ImGui::SameLine();
+   if(ImGui::SmallButton("Turn them off"))
+    SetValue(*sl, "0");
+  }
+ }
 
- ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
- ImGui::InputTextWithHint("##crtfilter", "Find a parameter", CRTFilter, sizeof(CRTFilter));
- ImGui::SameLine();
+ Note("Everything starts at the build's calibrated values.  A changed value shows in blue; click its calibrated value on the right to put it back.  The picture behind the menu updates after each change.");
+
  ImGui::BeginDisabled(over.empty());
  if(ImGui::Button("All calibrated"))
-  SetValue(*pcs, "");
+ {
+  over.clear();
+  CRT_Commit(*pcs, over);
+ }
  ImGui::EndDisabled();
  ImGui::SameLine();
- ImGui::TextDisabled("%u parameters, %zu changed", count, over.size());
+ ImGui::TextDisabled("%zu of %u parameters changed", over.size(), CRT_PresetParamCount(which));
 
- if(ImGui::BeginTable("crtparams", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY | ImGuiTableFlags_PadOuterX, ImVec2(0, ImGui::GetFontSize() * 18)))
- {
-  ImGui::TableSetupScrollFreeze(0, 1);
-  ImGui::TableSetupColumn("Parameter", ImGuiTableColumnFlags_WidthStretch, 0.4f);
-  ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 0.4f);
-  ImGui::TableSetupColumn("Calibrated", ImGuiTableColumnFlags_WidthStretch, 0.2f);
-  ImGui::TableHeadersRow();
+ CRT_MainControls(*pcs, over, which);
 
-  for(unsigned i = 0; i < count; i++)
-  {
-   const char* name = CRT_PresetParamName(which, i);
-   const double defv = CRT_PresetParamDefault(which, i);
-
-   if(CRTFilter[0] && !ContainsNoCase(name, CRTFilter))
-    continue;
-
-   auto it = over.find(name);
-   double v = (it != over.end()) ? strtod(it->second.c_str(), nullptr) : defv;
-
-   ImGui::PushID(i);
-   ImGui::TableNextRow();
-   ImGui::TableSetColumnIndex(0);
-   ImGui::AlignTextToFramePadding();
-   if(it != over.end())
-    ImGui::TextColored(ImVec4(0.55f, 0.8f, 1.0f, 1.0f), "%s", name);
-   else
-    ImGui::TextUnformatted(name);
-
-   ImGui::TableSetColumnIndex(1);
-   ImGui::SetNextItemWidth(-FLT_MIN);
-   if(NumberEdit("##p", &v, false, defv))
-   {
-    if(fabs(v - defv) < 1e-6)
-     over.erase(name);
-    else
-     over[name] = FormatDouble(v);
-
-    std::string s;
-    for(auto const& o : over)
-    {
-     if(!s.empty())
-      s += ' ';
-     s += o.first + "=" + o.second;
-    }
-    SetValue(*pcs, s);
-   }
-
-   ImGui::TableSetColumnIndex(2);
-   ImGui::AlignTextToFramePadding();
-   ImGui::TextDisabled("%s", FormatDouble(defv).c_str());
-   ImGui::PopID();
-  }
-  ImGui::EndTable();
- }
+ ImGui::Spacing();
+ if(ImGui::CollapsingHeader("Every parameter"))
+  CRT_AllParameters(*pcs, over, which);
 
  if(BeginSettingsTable("crtraw"))
  {
-  SettingRow(*pcs, "All overrides as text");
+  SettingRow(*pcs, "All changes as text");
   ImGui::EndTable();
  }
+}
+
+//
+// One Scanlines switch for every shader.  Off turns off every source of scanlines:
+// Mednafen's own (<system>.scanlines), Goat's, and the CRT preset's own.  On turns
+// on the selected shader's: a CRT preset's at its calibrated value, Goat's, or with
+// any other shader Mednafen's at menu.scanline_level %.
+//
+enum { SL_NONE, SL_CRT, SL_GOAT, SL_ALWAYS };
+
+struct ScanlineState
+{
+ int kind;		// what draws the shader's own scanlines
+ int crt;		// CRT_PresetNames index, for SL_CRT and SL_ALWAYS
+ const CRT_MainControl* ctl;	// the preset's Scanlines control
+ bool shader_on;	// the shader's own scanlines are on
+ double mednafen;	// <system>.scanlines
+};
+
+static const CRT_MainControl* CRT_ScanlineControl(unsigned which)
+{
+ const CRT_MainControl* mc;
+ size_t n;
+
+ CRT_MainControlsFor(which, &mc, &n);
+
+ for(size_t i = 0; i < n; i++)
+  if(mc[i].toggle && !strcmp(mc[i].label, "Scanlines"))
+   return &mc[i];
+
+ return nullptr;
+}
+
+static ScanlineState GetScanlineState(const std::string& sys)
+{
+ ScanlineState st = { SL_NONE, -1, nullptr, false, 0 };
+
+ if(const MDFNCS* sl = FindSetting((sys + ".scanlines").c_str()))
+  st.mednafen = strtod(CurValue(*sl).c_str(), nullptr);
+
+ const MDFNCS* shader = FindSetting((sys + ".shader").c_str());
+
+ if(!shader)
+  return st;
+
+ const std::string cur = CurValue(*shader);
+
+ if(cur == "goat")
+ {
+  st.kind = SL_GOAT;
+
+  if(const MDFNCS* g = FindSetting((sys + ".shader.goat.slen").c_str()))
+   st.shader_on = (CurValue(*g) != "0");
+
+  return st;
+ }
+
+ for(unsigned i = 0; i < sizeof(CRT_PresetNames) / sizeof(CRT_PresetNames[0]); i++)
+ {
+  if(cur != CRT_PresetNames[i])
+   continue;
+
+  st.crt = i;
+  st.ctl = CRT_ScanlineControl(i);
+
+  if(!st.ctl)
+  {
+   st.kind = SL_ALWAYS;	// crt_beans: its beams always leave gaps between lines
+   st.shader_on = true;
+   return st;
+  }
+
+  st.kind = SL_CRT;
+
+  const int pi = CRT_FindParam(i, st.ctl->param);
+
+  if(pi >= 0)
+  {
+   const MDFNCS* pcs = FindSetting((sys + ".shader." + CRT_PresetNames[i] + ".params").c_str());
+   std::map<std::string, std::string> over = pcs ? ParseParams(CurValue(*pcs)) : std::map<std::string, std::string>();
+   auto it = over.find(CRT_PresetParamName(i, pi));
+   const double v = (it != over.end()) ? strtod(it->second.c_str(), nullptr) : CRT_PresetParamDefault(i, pi);
+
+   st.shader_on = fabs(v - st.ctl->off_value) > 1e-6;
+  }
+ }
+
+ return st;
+}
+
+static void SetScanlines(const std::string& sys, bool on)
+{
+ const ScanlineState st = GetScanlineState(sys);
+ const MDFNCS* sl = FindSetting((sys + ".scanlines").c_str());
+ const MDFNCS* level = FindSetting("menu.scanline_level");
+
+ if(!on)
+ {
+  // Remember Mednafen's strength for the next time the switch turns it on.
+  if(sl && level && st.mednafen != 0 && st.kind == SL_NONE)
+   SetValue(*level, FormatDouble(fabs(st.mednafen)));
+
+  if(sl && st.mednafen != 0)
+   SetValue(*sl, "0");
+ }
+
+ if(st.kind == SL_GOAT)
+ {
+  if(const MDFNCS* g = FindSetting((sys + ".shader.goat.slen").c_str()))
+   SetValue(*g, on ? "1" : "0");
+ }
+ else if(st.kind == SL_CRT)
+ {
+  const int pi = CRT_FindParam(st.crt, st.ctl->param);
+  const MDFNCS* pcs = FindSetting((sys + ".shader." + CRT_PresetNames[st.crt] + ".params").c_str());
+
+  if(pi >= 0 && pcs)
+  {
+   std::map<std::string, std::string> over = ParseParams(CurValue(*pcs));
+   const double defv = CRT_PresetParamDefault(st.crt, pi);
+   const double on_v = (fabs(defv - st.ctl->off_value) > 1e-6) ? defv : st.ctl->on_value;
+
+   CRT_Set(*pcs, over, CRT_PresetParamName(st.crt, pi), on ? on_v : st.ctl->off_value, defv);
+  }
+ }
+ else if(st.kind == SL_NONE && on && sl)
+  SetValue(*sl, level ? CurValue(*level) : "30");
+}
+
+// The switch, for the top bar and the Picture page.  Call with MenuLock held.
+static void ScanlineSwitch(const std::string& sys, bool with_note)
+{
+ if(sys.empty() || !FindSetting((sys + ".scanlines").c_str()))
+  return;
+
+ const ScanlineState st = GetScanlineState(sys);
+ bool on = st.shader_on || st.mednafen != 0;
+
+ ImGui::PushID("scanswitch");
+ ImGui::BeginDisabled(st.kind == SL_ALWAYS && st.mednafen == 0);
+ if(ImGui::Checkbox("Scanlines", &on))
+  SetScanlines(sys, on);
+ ImGui::EndDisabled();
+
+ const char* what;
+ char buf[160];
+
+ switch(st.kind)
+ {
+  case SL_ALWAYS:
+	what = "CRT Beans always draws scanlines.  Pick another shader for a picture without them.";
+	break;
+
+  case SL_CRT:
+  case SL_GOAT:
+	if(st.mednafen != 0 && st.shader_on)
+	 what = "From the shader, with Mednafen's own drawn on top.";
+	else if(st.mednafen != 0)
+	 what = "Mednafen's own, drawn on top of the shader.";
+	else if(st.shader_on)
+	 what = "Drawn by the shader.";
+	else
+	 what = "Off for every shader.";
+	break;
+
+  default:
+	if(st.mednafen != 0)
+	{
+	 snprintf(buf, sizeof(buf), "Mednafen's own, at %s%%.", FormatDouble(fabs(st.mednafen)).c_str());
+	 what = buf;
+	}
+	else
+	 what = "Off.  Ticking it turns on the scanlines of the shader in use, or Mednafen's own.";
+	break;
+ }
+
+ if(with_note)
+ {
+  ImGui::SameLine();
+  ImGui::TextDisabled("%s", what);
+ }
+ else if(ImGui::BeginItemTooltip())
+ {
+  ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
+  ImGui::TextUnformatted("Turns scanlines on or off, whichever shader is in use.  Shift+F4 does the same during play.");
+  ImGui::TextDisabled("%s", what);
+  ImGui::PopTextWrapPos();
+  ImGui::EndTooltip();
+ }
+ ImGui::PopID();
+}
+
+void Menu_GT_ToggleScanlines(void)
+{
+ if(!MenuLock || !CurGame || Menu_IsOpen())
+  return;
+
+ const std::string sys = CurGame->shortname;
+ const char* msg = nullptr;
+
+ MThreading::Mutex_Lock(MenuLock);
+ if(FindSetting((sys + ".scanlines").c_str()))
+ {
+  const ScanlineState st = GetScanlineState(sys);
+  const bool on = st.shader_on || st.mednafen != 0;
+
+  if(st.kind == SL_ALWAYS && st.mednafen == 0)
+   msg = _("CRT Beans always draws scanlines.");
+  else
+  {
+   SetScanlines(sys, !on);
+   msg = on ? _("Scanlines off.") : _("Scanlines on.");
+  }
+ }
+ MThreading::Mutex_Unlock(MenuLock);
+
+ if(msg)
+  MDFN_Notify(MDFN_NOTICE_STATUS, "%s", msg);
 }
 
 static void PagePicture(const std::string& sys)
 {
  const MDFNCS* shader = FindSetting((sys + ".shader").c_str());
+
+ Heading("Scanlines");
+ ScanlineSwitch(sys, true);
+ Note("One switch for every shader.  Shift+F4 does the same during play, without the menu.");
 
  Heading("Shader");
  Note("Picking a shader sets it up with its calibrated values: the preset's own parameters, no Mednafen scanlines, special scaler or temporal blur on top, and the colour defaults.  Nothing needs tuning.");
@@ -1105,16 +1689,32 @@ static void PagePicture(const std::string& sys)
  Heading("Scaling and filtering");
  if(BeginSettingsTable("scale"))
  {
-  for(const char* s : { "stretch", "videoip", "scanlines", "special", "xscale", "yscale", "xscalefs", "yscalefs", "xres", "yres" })
-   SettingByName(sys + "." + s);
+  static const char* const rows[][2] =
+  {
+   { "stretch", "Stretch to fill the screen" },
+   { "videoip", "Smoothing (bilinear interpolation)" },
+   { "scanlines", "Mednafen scanlines in %, separate from any shader's (0 is off)" },
+   { "special", "Special scaler" },
+   { "xscale", "Window size, width (times the game's)" },
+   { "yscale", "Window size, height (times the game's)" },
+   { "xscalefs", "Full screen size, width, when not stretched" },
+   { "yscalefs", "Full screen size, height, when not stretched" },
+   { "xres", "Full screen resolution, width (0 is the desktop's)" },
+   { "yres", "Full screen resolution, height (0 is the desktop's)" },
+  };
+
+  for(auto const& r : rows)
+   SettingByName(sys + "." + r[0], r[1]);
   ImGui::EndTable();
  }
 
  Heading("Display");
  if(BeginSettingsTable("display"))
  {
-  for(const char* s : { "video.fs", "video.glvsync", "video.deinterlacer", "video.driver" })
-   SettingByName(s);
+  SettingByName("video.fs", "Full screen");
+  SettingByName("video.glvsync", "Vsync (smooth motion, no tearing)");
+  SettingByName("video.deinterlacer", "Deinterlacer, for interlaced video");
+  SettingByName("video.driver", "Video driver");
   ImGui::EndTable();
  }
 }
@@ -1887,6 +2487,10 @@ static void MT_BuildUI(void)
     ImGui::EndTooltip();
    }
   }
+  ImGui::SameLine();
+  MThreading::Mutex_Lock(MenuLock);
+  ScanlineSwitch(sys, false);
+  MThreading::Mutex_Unlock(MenuLock);
   ImGui::SameLine();
   if(MT_CanCloseGame)
   {

@@ -46,6 +46,10 @@ void Menu_MT_SetCanCloseGame(bool can);
 // Command key pressed (game thread): opens the menu and pauses the game.
 void Menu_GT_Open(void);
 
+// Command key pressed (game thread): turns scanlines on or off, whichever shader is
+// in use, as the menu's Scanlines switch does.
+void Menu_GT_ToggleScanlines(void);
+
 // Called by the game thread every frame, paused or not.  Applies settings the
 // menu changed and keeps the game paused for as long as the menu is open.
 void Menu_GT_Update(void);
