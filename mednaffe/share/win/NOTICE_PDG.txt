@@ -1,0 +1,14 @@
+      NOTICE (PC-FX PDG Mednaffe, Windows build)
+-----------------------------------------------
+
+Mednaffe is licensed under the GNU GENERAL PUBLIC LICENSE version 3
+or later. See licenses\mednaffe\COPYING.
+
+This build is linked dynamically. GTK 3 and the libraries it uses
+(GLib, Pango, Cairo, HarfBuzz, gdk-pixbuf, libpng, zlib and others)
+are the Windows DLLs from Fedora's mingw64 packages, shipped
+unmodified beside mednaffe.exe. Each keeps its own licence, mostly
+the GNU LGPL; the licence texts are in the licenses folder.
+
+The Adwaita and hicolor icon themes in share\icons come from the
+same packages, under their own licences.
