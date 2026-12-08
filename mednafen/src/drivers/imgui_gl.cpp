@@ -61,7 +61,9 @@
  X(void, glBlendFunc, (GLenum, GLenum)) \
  X(void, glViewport, (GLint, GLint, GLsizei, GLsizei)) \
  X(void, glScissor, (GLint, GLint, GLsizei, GLsizei)) \
- X(void, glColor4f, (GLfloat, GLfloat, GLfloat, GLfloat))
+ X(void, glColor4f, (GLfloat, GLfloat, GLfloat, GLfloat)) \
+ X(void, glClearColor, (GLclampf, GLclampf, GLclampf, GLclampf)) \
+ X(void, glClear, (GLbitfield))
 
 // Optional entry points: present on any GL 2.0 context, used only to put
 // Mednafen's shader, buffer and texture-unit state aside while the menu draws.
@@ -88,6 +90,14 @@ bool MenuGL_Load(void)
  #undef X
 
  return ok;
+}
+
+void MenuGL_Clear(int w, int h)
+{
+ pm_glViewport(0, 0, w, h);
+ pm_glDisable(GL_SCISSOR_TEST);
+ pm_glClearColor(0.06f, 0.06f, 0.07f, 1.0f);
+ pm_glClear(GL_COLOR_BUFFER_BIT);
 }
 
 static GLint saved_program, saved_active_tex, saved_array_buf, saved_elem_buf;

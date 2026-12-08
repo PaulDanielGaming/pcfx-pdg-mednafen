@@ -41,6 +41,7 @@
 #include "help.h"
 #include "video-state.h"
 #include "menu.h"
+#include "imgui_gl.h"
 
 #ifdef WANT_FANCY_SCALERS
 #include "scalebit.h"
@@ -783,8 +784,12 @@ static ModeInfo SetMode(const ModeInfo& mode)
   SetMode(new_mode);
 #endif
 
+static bool LauncherVideo_Reset(void);
+
 void Video_Sync(MDFNGI *gi)
 {
+ LauncherVideo_Reset();
+
  MDFNI_printf(_("Initializing video...\n"));
  MDFN_AutoIndent aindv(1);
 
@@ -1970,6 +1975,87 @@ void BlitScreen(MDFN_Surface *msurface, const MDFN_Rect *DisplayRect, const int3
   // Don't insert any GL calls after SDL_GL_SwapWindow() here that could block until the swap completes.
   //ogl_blitter->HardSync();
  }
+}
+
+//
+// Launcher frame, when no game is loaded: a plain window with its own GL
+// context, cleared and drawn over by the menu.  Video_Sync() replaces the
+// context when a game starts.
+//
+static bool LauncherVideo = false;
+
+static bool LauncherVideo_Reset(void)
+{
+ LauncherVideo = false;
+ return true;
+}
+
+bool Video_LauncherFrame(void)
+{
+ if(!LauncherVideo || !glcontext)
+ {
+  SyncCleanup();
+  VideoGI = nullptr;
+
+  if(!(SDL_GetWindowFlags(window) & SDL_WINDOW_OPENGL))
+  {
+   MDFN_Notify(MDFN_NOTICE_ERROR, _("The game list needs an OpenGL-capable window."));
+   return false;
+  }
+
+  if(!winpos_applied && !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN))
+  {
+   SDL_Rect db;
+   int w = 1280, h = 900;
+
+   if(!SDL_GetDisplayUsableBounds(0, &db))
+   {
+    w = std::min<int>(w, db.w * 9 / 10);
+    h = std::min<int>(h, db.h * 9 / 10);
+   }
+
+   SDL_SetWindowSize(window, w, h);
+   SDL_SetWindowPosition(window, winpos_x, winpos_y);
+  }
+
+  SDL_SetWindowTitle(window, "PC-FX PDG Mednafen");
+  SDL_ShowWindow(window);
+  SDL_PumpEvents();
+
+  SDL_GL_ResetAttributes();
+  SDL_GL_SetAttribute(SDL_GL_ACCELERATED_VISUAL, 1);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+  SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+
+  if(!(glcontext = SDL_GL_CreateContext(window)))
+  {
+   MDFN_Notify(MDFN_NOTICE_ERROR, _("The game list could not create an OpenGL context: %s"), SDL_GetError());
+   return false;
+  }
+
+  SDL_GL_SetSwapInterval(1);
+
+  if(!MenuGL_Load())
+  {
+   MDFN_Notify(MDFN_NOTICE_ERROR, _("The game list could not start: an OpenGL function it needs is missing."));
+   return false;
+  }
+
+  SDL_SetRelativeMouseMode(SDL_FALSE);
+  SDL_SetWindowGrab(window, SDL_FALSE);
+  SDL_ShowCursor(SDL_TRUE);
+
+  LauncherVideo = true;
+ }
+
+ int w = 0, h = 0;
+
+ SDL_GL_GetDrawableSize(window, &w, &h);
+ MenuGL_Clear(w, h);
+ Menu_MT_Draw(window, w, h);
+ SDL_GL_SwapWindow(window);
+
+ return true;
 }
 
 void Video_Exposed(void)

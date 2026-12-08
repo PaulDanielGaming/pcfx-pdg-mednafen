@@ -53,4 +53,7 @@ float Video_PtoV_J(const int32 inv, const bool axis, const bool scr_scale);
 
 bool Video_MenuAvailable(void);
 
+// Draws one frame of the game list (no game loaded); false if it cannot.
+bool Video_LauncherFrame(void);
+
 #endif

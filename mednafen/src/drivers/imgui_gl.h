@@ -10,4 +10,7 @@ bool MenuGL_Load(void);
 void MenuGL_SaveState(void);
 void MenuGL_RestoreState(void);
 
+// Launcher: clear the whole window (call after MenuGL_Load()).
+void MenuGL_Clear(int w, int h);
+
 #endif

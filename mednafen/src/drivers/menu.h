@@ -10,8 +10,38 @@
 // game thread.
 //
 
-// True while the menu is on screen.  Safe from either thread.
+#include <string>
+
+// Call once from main() before the game thread exists.
+void Menu_Init(void);
+
+// True while the menu (or the launcher) is on screen.  Safe from either thread.
 bool Menu_IsOpen(void);
+
+// Error and warning text, so the launcher can show why a game did not start.
+// Safe from either thread.
+void Menu_NoteNotice(bool error, const char* text);
+
+//
+// Launcher, shown when Mednafen starts without a game (main thread).
+//
+void Menu_MT_SetLauncher(bool active);
+bool Menu_MT_LauncherActive(void);
+
+// The game the user picked, once.
+bool Menu_MT_TakeLaunchRequest(std::string* path);
+
+// The game started: remember it in the recent list.  The game did not
+// start: show why in the launcher.
+void Menu_MT_LaunchSucceeded(const std::string& path);
+void Menu_MT_LaunchFailed(const std::string& path);
+
+// Requests from the in-game menu, read by the main loop.
+bool Menu_MT_TakeCloseGameRequest(void);
+bool Menu_MT_TakeQuitRequest(void);
+
+// Whether the in-game menu offers "Close game" (back to the launcher).
+void Menu_MT_SetCanCloseGame(bool can);
 
 // Command key pressed (game thread): opens the menu and pauses the game.
 void Menu_GT_Open(void);

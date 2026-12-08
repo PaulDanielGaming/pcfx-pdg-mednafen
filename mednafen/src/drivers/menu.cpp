@@ -38,6 +38,13 @@
 #include "backends/imgui_impl_sdl2.h"
 #include "backends/imgui_impl_opengl2.h"
 
+#include <mednafen/FileStream.h>
+#include <mednafen/NativeVFS.h>
+
+#ifdef WIN32
+ #include <windows.h>
+#endif
+
 #include <atomic>
 #include <algorithm>
 #include <map>
@@ -50,6 +57,15 @@ static MThreading::Mutex* MenuLock = nullptr;	// created by the game thread befo
 static std::vector<std::pair<std::string, std::string>> Queue;	// changes waiting for the game thread
 static std::map<std::string, std::string> Pending;		// the same, as shown until applied
 static std::string LastResult;					// line under the page, from the game thread
+static std::string LastNotice;					// last error or warning text
+
+static std::atomic<bool> CloseGameRequest(false);
+static std::atomic<bool> QuitRequest(false);
+static bool MT_CanCloseGame = false;
+static bool MT_Launcher = false;
+static bool MT_LaunchPending = false;
+static std::string MT_LaunchPath;
+static std::string MT_LaunchError;
 
 // Game thread only.
 static bool GT_PausedByMenu = false;
@@ -66,6 +82,37 @@ static ImGuiStyle MT_BaseStyle;
 bool Menu_IsOpen(void)
 {
  return MenuOpen.load(std::memory_order_acquire);
+}
+
+void Menu_Init(void)
+{
+ if(!MenuLock)
+  MenuLock = MThreading::Mutex_Create();
+}
+
+void Menu_NoteNotice(bool error, const char* text)
+{
+ if(!MenuLock)
+  return;
+
+ MThreading::Mutex_Lock(MenuLock);
+ LastNotice = std::string(error ? "Error: " : "Warning: ") + text;
+ MThreading::Mutex_Unlock(MenuLock);
+}
+
+bool Menu_MT_TakeCloseGameRequest(void)
+{
+ return CloseGameRequest.exchange(false);
+}
+
+bool Menu_MT_TakeQuitRequest(void)
+{
+ return QuitRequest.exchange(false);
+}
+
+void Menu_MT_SetCanCloseGame(bool can)
+{
+ MT_CanCloseGame = can;
 }
 
 //
@@ -99,6 +146,21 @@ static bool EqualNoCase(const char* a, const char* b)
  }
 
  return *a == *b;
+}
+
+static int strcasecmp_ascii(const std::string& a, const std::string& b)
+{
+ const size_t n = std::min(a.size(), b.size());
+
+ for(size_t i = 0; i < n; i++)
+ {
+  const int ca = tolower((unsigned char)a[i]), cb = tolower((unsigned char)b[i]);
+
+  if(ca != cb)
+   return ca - cb;
+ }
+
+ return (int)a.size() - (int)b.size();
 }
 
 static bool StartsWith(const char* s, const char* prefix)
@@ -193,22 +255,16 @@ static void SetValue(const MDFNCS& cs, const std::string& value)
 //
 void Menu_GT_Open(void)
 {
- if(!MenuLock)
-  MenuLock = MThreading::Mutex_Create();
-
- MenuOpen.store(true, std::memory_order_release);
+ if(MenuLock)
+  MenuOpen.store(true, std::memory_order_release);
 }
 
-void Menu_GT_Update(void)
+// Applies the queued changes.  With a game running this is the game thread,
+// which also re-initialises video and sound; in the launcher there is no game
+// thread, and the main thread applies them (video settings are then used when
+// the next game starts).
+static void ApplyQueue(bool game_running)
 {
- const bool want_pause = Menu_IsOpen() && !RunBehind.load(std::memory_order_acquire);
-
- if(want_pause != GT_PausedByMenu)
- {
-  PauseGameLoop(want_pause);
-  GT_PausedByMenu = want_pause;
- }
-
  if(!MenuLock)
   return;
 
@@ -254,10 +310,10 @@ void Menu_GT_Update(void)
    result = "Not changed: \"" + c.second + "\" is not a valid value for " + c.first + ".";
  }
 
- if(need_video)
+ if(need_video && game_running)
   GT_ReinitVideo();
 
- if(need_sound)
+ if(need_sound && game_running)
   GT_ReinitSound();
 
  if(saved_any)
@@ -266,6 +322,19 @@ void Menu_GT_Update(void)
  MThreading::Mutex_Lock(MenuLock);
  LastResult = result;
  MThreading::Mutex_Unlock(MenuLock);
+}
+
+void Menu_GT_Update(void)
+{
+ const bool want_pause = Menu_IsOpen() && !RunBehind.load(std::memory_order_acquire);
+
+ if(want_pause != GT_PausedByMenu)
+ {
+  PauseGameLoop(want_pause);
+  GT_PausedByMenu = want_pause;
+ }
+
+ ApplyQueue(true);
 }
 
 //
@@ -364,7 +433,7 @@ bool Menu_MT_Event(const SDL_Event* event)
 	 // Escape leaves a text box or closes a pop-up first, then the menu.
 	 const bool busy = MT_Ready && (ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel));
 
-	 if(event->key.keysym.sym == SDLK_F4 || !busy)
+	 if(!MT_Launcher && (event->key.keysym.sym == SDLK_F4 || !busy))
 	  MT_Close();
 	}
 	return true;
@@ -1146,17 +1215,488 @@ static void MT_UpdateScale(int screen_w, int screen_h)
  }
 }
 
-static void MT_BuildUI(void)
+// Page list on the left, the page on the right, the last result below.  "sys"
+// is the system the Picture, Colour and Accuracy pages are for.
+static void SettingsPanel(const std::string& sys)
 {
- const ImGuiViewport* vp = ImGui::GetMainViewport();
- const std::string sys = CurGame ? CurGame->shortname : "";
  const bool is_pcfx = (sys == "pcfx");
+ std::string sys_name;
 
  if(AllPages.empty())
   BuildAllPages();
 
  if(!is_pcfx && (CurPage == PAGE_COLOUR || CurPage == PAGE_ACCURACY))
   CurPage = PAGE_PICTURE;
+
+ for(const MDFNGI* gi : MDFNSystems)
+  if(sys == gi->shortname)
+   sys_name = gi->fullname;
+
+ // Page list
+ const float list_w = ImGui::GetFontSize() * 13;
+ const float foot_h = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+
+ ImGui::BeginChild("pages", ImVec2(list_w, -foot_h), ImGuiChildFlags_Borders);
+ ImGui::TextDisabled("%s", sys_name.c_str());
+ if(ImGui::Selectable("Picture", CurPage == PAGE_PICTURE))
+  CurPage = PAGE_PICTURE;
+ if(is_pcfx)
+ {
+  if(ImGui::Selectable("Colour", CurPage == PAGE_COLOUR))
+   CurPage = PAGE_COLOUR;
+  if(ImGui::Selectable("Accuracy", CurPage == PAGE_ACCURACY))
+   CurPage = PAGE_ACCURACY;
+ }
+ ImGui::Spacing();
+ ImGui::TextDisabled("All settings");
+ for(size_t i = 0; i < AllPages.size(); i++)
+ {
+  if(AllPages[i].sections.empty())
+   continue;
+
+  ImGui::PushID((int)i);
+  if(ImGui::Selectable(AllPages[i].title.c_str(), CurPage == (int)(PAGE_ALL_FIRST + i)))
+   CurPage = PAGE_ALL_FIRST + i;
+  ImGui::PopID();
+ }
+ ImGui::EndChild();
+
+ ImGui::SameLine();
+
+ // Page
+ ImGui::BeginChild("page", ImVec2(0, -foot_h), ImGuiChildFlags_Borders);
+
+ MThreading::Mutex_Lock(MenuLock);
+
+ if(CurPage == PAGE_PICTURE)
+  PagePicture(sys);
+ else if(CurPage == PAGE_COLOUR)
+  PageColour();
+ else if(CurPage == PAGE_ACCURACY)
+  PageAccuracy();
+ else if(CurPage >= PAGE_ALL_FIRST && (size_t)(CurPage - PAGE_ALL_FIRST) < AllPages.size())
+ {
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
+  ImGui::InputTextWithHint("##allfilter", "Find a setting by name or description", AllFilter, sizeof(AllFilter));
+  ImGui::Spacing();
+  PageAll(AllPages[CurPage - PAGE_ALL_FIRST]);
+ }
+
+ const std::string result = Queue.empty() && Pending.empty() ? LastResult : std::string("Saving...");
+
+ MThreading::Mutex_Unlock(MenuLock);
+ ImGui::EndChild();
+
+ // Status line
+ ImGui::AlignTextToFramePadding();
+ ImGui::TextDisabled("%s", result.c_str());
+}
+
+//
+// Launcher: a folder browser and the recent games, shown when Mednafen starts
+// without a game.  pdg_launcher.txt in the Mednafen folder keeps the last folder
+// ("folder <path>") and the recent games ("recent <path>", newest first).
+//
+std::string GetBaseDirectory(void);	// main.cpp
+
+struct BrowseEntry
+{
+ std::string name;
+ bool is_dir;
+};
+
+static std::vector<std::string> Recent;
+static std::string BrowseDir;
+static std::vector<BrowseEntry> BrowseList;
+static std::string BrowseError;
+static bool BrowseDirty = true;
+static bool BrowseAllFiles = false;
+static char BrowsePathBuf[1024];
+static int LauncherTab = 0;	// 0 games, 1 settings
+static bool LauncherLoaded = false;
+static const size_t RecentMax = 20;
+
+static std::string LauncherFile(void)
+{
+ return GetBaseDirectory() + PSS + "pdg_launcher.txt";
+}
+
+static void LauncherLoad(void)
+{
+ LauncherLoaded = true;
+ Recent.clear();
+
+ try
+ {
+  FileStream fs(LauncherFile(), FileStream::MODE_READ);
+  std::string line;
+
+  while(fs.get_line(line) >= 0)
+  {
+   if(!line.empty() && line.back() == '\r')
+    line.pop_back();
+
+   if(line.compare(0, 7, "folder ") == 0)
+    BrowseDir = line.substr(7);
+   else if(line.compare(0, 7, "recent ") == 0 && Recent.size() < RecentMax)
+    Recent.push_back(line.substr(7));
+  }
+ }
+ catch(std::exception& e)
+ {
+  // No file yet: start in the Mednafen folder with no recent games.
+ }
+
+ if(BrowseDir.empty())
+  BrowseDir = GetBaseDirectory();
+
+ snprintf(BrowsePathBuf, sizeof(BrowsePathBuf), "%s", BrowseDir.c_str());
+}
+
+static void LauncherSave(void)
+{
+ try
+ {
+  FileStream fs(LauncherFile(), FileStream::MODE_WRITE);
+
+  fs.put_line("folder " + BrowseDir);
+  for(const std::string& r : Recent)
+   fs.put_line("recent " + r);
+
+  fs.close();
+ }
+ catch(std::exception& e)
+ {
+  MDFN_Notify(MDFN_NOTICE_WARNING, _("Could not save the recent games list: %s"), e.what());
+ }
+}
+
+void Menu_MT_LaunchSucceeded(const std::string& path)
+{
+ if(!LauncherLoaded)
+  LauncherLoad();
+
+ Recent.erase(std::remove(Recent.begin(), Recent.end(), path), Recent.end());
+ Recent.insert(Recent.begin(), path);
+
+ if(Recent.size() > RecentMax)
+  Recent.resize(RecentMax);
+
+ LauncherSave();
+ MT_LaunchError.clear();
+}
+
+void Menu_MT_LaunchFailed(const std::string& path)
+{
+ MThreading::Mutex_Lock(MenuLock);
+ MT_LaunchError = "Could not start \"" + path + "\".";
+ if(!LastNotice.empty())
+  MT_LaunchError += "\n" + LastNotice;
+ MThreading::Mutex_Unlock(MenuLock);
+}
+
+bool Menu_MT_TakeLaunchRequest(std::string* path)
+{
+ if(!MT_LaunchPending)
+  return false;
+
+ MT_LaunchPending = false;
+ *path = MT_LaunchPath;
+
+ MThreading::Mutex_Lock(MenuLock);
+ LastNotice.clear();
+ MThreading::Mutex_Unlock(MenuLock);
+ return true;
+}
+
+void Menu_MT_SetLauncher(bool active)
+{
+ MT_Launcher = active;
+ MenuOpen.store(active, std::memory_order_release);
+
+ if(active && !LauncherLoaded)
+  LauncherLoad();
+}
+
+bool Menu_MT_LauncherActive(void)
+{
+ return MT_Launcher;
+}
+
+static void Launch(const std::string& path)
+{
+ MT_LaunchPath = path;
+ MT_LaunchPending = true;
+}
+
+static std::string JoinPath(const std::string& dir, const std::string& name)
+{
+ if(dir.empty())
+  return name;
+
+ if(NVFS.is_path_separator(dir.back()))
+  return dir + name;
+
+ return dir + PSS + name;
+}
+
+// Folder above "dir", or "" for the list of drives (Windows) or "/" itself.
+static std::string ParentDir(const std::string& dir)
+{
+ std::string d = dir;
+
+ while(d.size() > 1 && NVFS.is_path_separator(d.back()))
+  d.pop_back();
+
+#ifdef WIN32
+ if(d.size() == 2 && d[1] == ':')
+  return "";
+#endif
+
+ const size_t pos = d.find_last_of("/\\");
+
+ if(pos == std::string::npos)
+  return "";
+
+ if(pos == 0)
+  return d.substr(0, 1);
+
+#ifdef WIN32
+ if(pos == 2 && d[1] == ':')
+  return d.substr(0, 3);
+#endif
+
+ return d.substr(0, pos);
+}
+
+// File name extensions any loaded system (or the CD code) accepts.
+static bool KnownExtension(const std::string& name)
+{
+ static std::vector<std::string> exts;
+ const size_t dot = name.find_last_of('.');
+
+ if(dot == std::string::npos)
+  return false;
+
+ if(exts.empty())
+ {
+  for(const char* e : { ".cue", ".ccd", ".toc", ".m3u", ".zip", ".gz", ".zst" })
+   exts.push_back(e);
+
+  for(const MDFNGI* gi : MDFNSystems)
+   for(const FileExtensionSpecStruct* fe = gi->FileExtensions; fe && fe->extension; fe++)
+    exts.push_back(fe->extension);
+ }
+
+ const std::string ext = name.substr(dot);
+
+ for(const std::string& e : exts)
+  if(EqualNoCase(e.c_str(), ext.c_str()))
+   return true;
+
+ return false;
+}
+
+static void RefreshBrowse(void)
+{
+ BrowseDirty = false;
+ BrowseList.clear();
+ BrowseError.clear();
+
+#ifdef WIN32
+ if(BrowseDir.empty())
+ {
+  const DWORD drives = GetLogicalDrives();
+
+  for(unsigned i = 0; i < 26; i++)
+   if(drives & (1U << i))
+    BrowseList.push_back({ std::string(1, 'A' + i) + ":\\", true });
+
+  return;
+ }
+#else
+ if(BrowseDir.empty())
+  BrowseDir = "/";
+#endif
+
+ try
+ {
+  NVFS.readdirentries(BrowseDir, [&](const std::string& name)
+  {
+   if(name == "." || name == "..")
+    return true;
+
+   VirtualFS::FileInfo fi;
+
+   try
+   {
+    if(!NVFS.finfo(JoinPath(BrowseDir, name), &fi, false))
+     return true;
+   }
+   catch(std::exception& e)
+   {
+    return true;
+   }
+
+   if(fi.is_directory)
+    BrowseList.push_back({ name, true });
+   else if(fi.is_regular && (BrowseAllFiles || KnownExtension(name)))
+    BrowseList.push_back({ name, false });
+
+   return true;
+  });
+ }
+ catch(std::exception& e)
+ {
+  BrowseError = e.what();
+ }
+
+ std::sort(BrowseList.begin(), BrowseList.end(), [](const BrowseEntry& a, const BrowseEntry& b)
+ {
+  if(a.is_dir != b.is_dir)
+   return a.is_dir;
+
+  return strcasecmp_ascii(a.name, b.name) < 0;
+ });
+}
+
+static void GoToDir(const std::string& dir)
+{
+ BrowseDir = dir;
+ snprintf(BrowsePathBuf, sizeof(BrowsePathBuf), "%s", BrowseDir.c_str());
+ BrowseDirty = true;
+ LauncherSave();
+}
+
+static void LauncherGames(void)
+{
+ const float foot_h = ImGui::GetFrameHeightWithSpacing() * (MT_LaunchError.empty() ? 1 : 3);
+ const float recent_w = ImGui::GetContentRegionAvail().x * 0.4f;
+
+ if(BrowseDirty)
+  RefreshBrowse();
+
+ // Recent games
+ ImGui::BeginChild("recent", ImVec2(recent_w, -foot_h), ImGuiChildFlags_Borders);
+ ImGui::SeparatorText("Recent games");
+ if(Recent.empty())
+  Note("Games you start appear here.");
+
+ for(size_t i = 0; i < Recent.size(); i++)
+ {
+  const std::string& r = Recent[i];
+  const size_t sl = r.find_last_of("/\\");
+  const std::string shown = (sl == std::string::npos) ? r : r.substr(sl + 1);
+
+  ImGui::PushID((int)i);
+  if(ImGui::Selectable(shown.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick))
+  {
+   if(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) || ImGui::IsKeyPressed(ImGuiKey_Space))
+    Launch(r);
+  }
+  ImGui::SetItemTooltip("%s\nDouble-click or Enter to start.", r.c_str());
+  ImGui::PopID();
+ }
+ ImGui::EndChild();
+
+ ImGui::SameLine();
+
+ // Folder browser
+ ImGui::BeginChild("browse", ImVec2(0, -foot_h), ImGuiChildFlags_Borders);
+ ImGui::SeparatorText("Browse");
+
+ ImGui::BeginDisabled(BrowseDir.empty());
+ if(ImGui::Button("Up"))
+  GoToDir(ParentDir(BrowseDir));
+ ImGui::EndDisabled();
+ ImGui::SameLine();
+ ImGui::SetNextItemWidth(-ImGui::CalcTextSize("Show every file").x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x * 2);
+ if(ImGui::InputText("##path", BrowsePathBuf, sizeof(BrowsePathBuf), ImGuiInputTextFlags_EnterReturnsTrue))
+  GoToDir(BrowsePathBuf);
+ ImGui::SetItemTooltip("Type or paste a folder and press Enter.");
+ ImGui::SameLine();
+ if(ImGui::Checkbox("Show every file", &BrowseAllFiles))
+  BrowseDirty = true;
+
+ if(!BrowseError.empty())
+  ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", BrowseError.c_str());
+
+ if(ImGui::BeginChild("entries", ImVec2(0, 0)))
+ {
+  std::string go_dir;
+
+  for(size_t i = 0; i < BrowseList.size(); i++)
+  {
+   const BrowseEntry& e = BrowseList[i];
+   const std::string label = e.is_dir ? ("[" + e.name + "]") : e.name;
+
+   ImGui::PushID((int)i);
+   if(e.is_dir)
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.6f, 0.8f, 1.0f, 1.0f));
+   if(ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick))
+   {
+    const bool activate = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) || ImGui::IsKeyPressed(ImGuiKey_Space);
+
+    // A folder opens with one click; a game starts with a double-click or Enter.
+    if(e.is_dir)
+     go_dir = BrowseDir.empty() ? e.name : JoinPath(BrowseDir, e.name);
+    else if(activate)
+     Launch(JoinPath(BrowseDir, e.name));
+   }
+   if(e.is_dir)
+    ImGui::PopStyleColor();
+   ImGui::PopID();
+  }
+
+  if(BrowseList.empty() && BrowseError.empty())
+   Note(BrowseAllFiles ? "This folder is empty." : "No folders or games here.  Tick \"Show every file\" to see everything.");
+
+  if(!go_dir.empty())
+   GoToDir(go_dir);
+ }
+ ImGui::EndChild();
+ ImGui::EndChild();
+
+ // Footer
+ if(!MT_LaunchError.empty())
+  ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", MT_LaunchError.c_str());
+ ImGui::AlignTextToFramePadding();
+ ImGui::TextDisabled("Double-click a game, or select it and press Enter.  In a game, F4 opens the menu.");
+}
+
+static void MT_BuildLauncher(void)
+{
+ const ImGuiViewport* vp = ImGui::GetMainViewport();
+
+ ImGui::SetNextWindowPos(vp->WorkPos, ImGuiCond_Always);
+ ImGui::SetNextWindowSize(vp->WorkSize, ImGuiCond_Always);
+
+ if(ImGui::Begin("PC-FX PDG Mednafen###launcher", nullptr, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoBringToFrontOnFocus))
+ {
+  ImGui::TextUnformatted("PC-FX PDG Mednafen");
+  ImGui::SameLine();
+  if(ImGui::RadioButton("Games", LauncherTab == 0))
+   LauncherTab = 0;
+  ImGui::SameLine();
+  if(ImGui::RadioButton("Settings", LauncherTab == 1))
+   LauncherTab = 1;
+  ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::CalcTextSize("Quit").x - ImGui::GetStyle().FramePadding.x * 2);
+  if(ImGui::Button("Quit"))
+   QuitRequest.store(true);
+  ImGui::Separator();
+
+  if(LauncherTab == 0)
+   LauncherGames();
+  else
+   SettingsPanel("pcfx");
+ }
+ ImGui::End();
+}
+
+static void MT_BuildUI(void)
+{
+ const ImGuiViewport* vp = ImGui::GetMainViewport();
+ const std::string sys = CurGame ? CurGame->shortname : "";
 
  ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
  ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x * 0.9f, vp->WorkSize.y * 0.9f), ImGuiCond_Always);
@@ -1180,68 +1720,24 @@ static void MT_BuildUI(void)
    }
   }
   ImGui::SameLine();
-  ImGui::TextDisabled("Escape or F4 closes the menu.  Every change is saved to mednafen.cfg at once.");
+  if(MT_CanCloseGame)
+  {
+   if(ImGui::Button("Close game"))
+   {
+    CloseGameRequest.store(true);
+    open = false;
+   }
+   ImGui::SetItemTooltip("Stop the game and go back to the game list.");
+   ImGui::SameLine();
+  }
+  if(ImGui::Button("Quit Mednafen"))
+   QuitRequest.store(true);
+  ImGui::SameLine();
+  ImGui::TextDisabled("Escape or F4 closes the menu.  Changes are saved at once.");
 
   ImGui::Separator();
 
-  // Page list
-  const float list_w = ImGui::GetFontSize() * 13;
-  const float foot_h = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
-
-  ImGui::BeginChild("pages", ImVec2(list_w, -foot_h), ImGuiChildFlags_Borders);
-  ImGui::TextDisabled("%s", CurGame ? CurGame->fullname : "");
-  if(ImGui::Selectable("Picture", CurPage == PAGE_PICTURE))
-   CurPage = PAGE_PICTURE;
-  if(is_pcfx)
-  {
-   if(ImGui::Selectable("Colour", CurPage == PAGE_COLOUR))
-    CurPage = PAGE_COLOUR;
-   if(ImGui::Selectable("Accuracy", CurPage == PAGE_ACCURACY))
-    CurPage = PAGE_ACCURACY;
-  }
-  ImGui::Spacing();
-  ImGui::TextDisabled("All settings");
-  for(size_t i = 0; i < AllPages.size(); i++)
-  {
-   if(AllPages[i].sections.empty())
-    continue;
-
-   ImGui::PushID((int)i);
-   if(ImGui::Selectable(AllPages[i].title.c_str(), CurPage == (int)(PAGE_ALL_FIRST + i)))
-    CurPage = PAGE_ALL_FIRST + i;
-   ImGui::PopID();
-  }
-  ImGui::EndChild();
-
-  ImGui::SameLine();
-
-  // Page
-  ImGui::BeginChild("page", ImVec2(0, -foot_h), ImGuiChildFlags_Borders);
-
-  MThreading::Mutex_Lock(MenuLock);
-
-  if(CurPage == PAGE_PICTURE)
-   PagePicture(sys);
-  else if(CurPage == PAGE_COLOUR)
-   PageColour();
-  else if(CurPage == PAGE_ACCURACY)
-   PageAccuracy();
-  else if(CurPage >= PAGE_ALL_FIRST && (size_t)(CurPage - PAGE_ALL_FIRST) < AllPages.size())
-  {
-   ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
-   ImGui::InputTextWithHint("##allfilter", "Find a setting by name or description", AllFilter, sizeof(AllFilter));
-   ImGui::Spacing();
-   PageAll(AllPages[CurPage - PAGE_ALL_FIRST]);
-  }
-
-  const std::string result = Queue.empty() && Pending.empty() ? LastResult : std::string("Saving...");
-
-  MThreading::Mutex_Unlock(MenuLock);
-  ImGui::EndChild();
-
-  // Status line
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextDisabled("%s", result.c_str());
+  SettingsPanel(sys);
  }
  ImGui::End();
 
@@ -1251,6 +1747,9 @@ static void MT_BuildUI(void)
 
 void Menu_MT_Draw(SDL_Window* window, int screen_w, int screen_h)
 {
+ if(MT_Launcher)
+  ApplyQueue(false);	// no game thread to do it
+
  if(!Menu_IsOpen())
   return;
 
@@ -1279,7 +1778,10 @@ void Menu_MT_Draw(SDL_Window* window, int screen_w, int screen_h)
  ImGui_ImplSDL2_NewFrame();
  ImGui::NewFrame();
 
- MT_BuildUI();
+ if(MT_Launcher)
+  MT_BuildLauncher();
+ else
+  MT_BuildUI();
 
  ImGui::Render();
 

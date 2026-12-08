@@ -426,6 +426,9 @@ void Mednafen::MDFND_OutputNotice(MDFN_NoticeType t, const char* s) noexcept
 {
  bool did_message_box = false;
 
+ if(t != MDFN_NOTICE_STATUS)
+  Menu_NoteNotice(t == MDFN_NOTICE_ERROR, s);
+
  if(RemoteOn)
  {
   if(t == MDFN_NOTICE_ERROR)
@@ -966,6 +969,9 @@ static bool DoArgs(int argc, char *argv[], char **filename)
 	  return false;
 	 }
 
+	 // Test and benchmark options run without a game and then exit, as before.
+	 const bool ran_tool = exptestspath || swiftresamptest || owlresamptest || vidbench || cdtestpath;
+
 	 if(exptestspath)
 	 {
 	  MDFNI_RunExpensiveTests(exptestspath);
@@ -998,11 +1004,9 @@ static bool DoArgs(int argc, char *argv[], char **filename)
 	 if(dsfn || dmfn)
 	  return false;
 
+	 // No game on the command line: the built-in game list starts instead.
 	 if(*filename == NULL)
-	 {
-	  MDFN_Notify(MDFN_NOTICE_ERROR, _("No game filename specified!"));
-	  return false;
-	 }
+	  return !ran_tool;
 	}
 	return true;
 }
@@ -1193,6 +1197,8 @@ static void CloseGame(void)
 
 static void GameThread_HandleEvents(void);
 static int volatile NeedExitNow = 0;	// Set 'true' in various places, including signal handler.
+static int volatile NeedCloseGame = 0;	// Back to the game list (main thread only).
+static bool FromLauncher = false;	// Started without a game, so the game list is the home screen.
 double CurGameSpeed = 1;
 
 void MainRequestExit(void)
@@ -1674,9 +1680,15 @@ void PumpWrap(void)
 	 case CEVT_WANT_EXIT:
 		if(!Netplay_TryTextExit())
 		{
-		 SDL_Event evt;
-		 evt.quit.type = SDL_QUIT;
-		 SDL_PushEvent(&evt);
+		 // Started from the game list: the exit key goes back to it.
+		 if(FromLauncher && CurGame)
+		  NeedCloseGame = 1;
+		 else
+		 {
+		  SDL_Event evt;
+		  evt.quit.type = SDL_QUIT;
+		  SDL_PushEvent(&evt);
+		 }
 		}
 		break;
 
@@ -1713,6 +1725,12 @@ void PumpWrap(void)
 
  if(Menu_MT_InputModeChanged())
   NeededWMInputBehavior_Dirty = true;
+
+ if(Menu_MT_TakeQuitRequest())
+  NeedExitNow = 1;
+
+ if(Menu_MT_TakeCloseGameRequest() && CurGame)
+  NeedCloseGame = 1;
 
  if(!CurGame)
   GameThread_HandleEvents();
@@ -2031,6 +2049,117 @@ static INLINE void set_mingw_app_type(int value)
 
 __attribute__((force_align_arg_pointer))	// Not sure what's going on to cause this to be needed.
 #endif
+static void StartGame(void);
+
+// The game list.  Returns when a game has started or Mednafen should quit.
+static void RunLauncher(void)
+{
+	Menu_MT_SetLauncher(true);
+
+	while(!NeedExitNow)
+	{
+	 std::string path;
+
+	 PumpWrap();
+
+	 if(Menu_MT_TakeLaunchRequest(&path))
+	 {
+	  bool ok = false;
+
+	  try
+	  {
+	   ok = LoadGame(nullptr, path.c_str());
+	  }
+	  catch(std::exception& e)
+	  {
+	   MDFND_OutputNotice(MDFN_NOTICE_ERROR, e.what());
+	  }
+
+	  if(ok)
+	  {
+	   Menu_MT_LaunchSucceeded(path);
+	   Menu_MT_SetLauncher(false);
+	   StartGame();
+	   return;
+	  }
+
+	  CloseGame();
+	  Menu_MT_LaunchFailed(path);
+	 }
+
+	 if(!Video_LauncherFrame())
+	 {
+	  NeedExitNow = 1;
+	  break;
+	 }
+
+	 Time::SleepMS(1);
+	}
+
+	Menu_MT_SetLauncher(false);
+}
+
+// Starts the game thread for the game LoadGame() just loaded.
+static void StartGame(void)
+{
+         NeedVideoSync = 1;	// Set to 1 before creating game thread.
+	 //
+	 //
+	 const uint64 vt_affinity = MDFN_GetSettingUI("affinity.video");
+         const uint64 gt_affinity = MDFN_GetSettingUI("affinity.emu");
+
+	 GameThreadRun = 1;
+	 GameThread = MThreading::Thread_Create(GameLoop, NULL, "MDFN Emulation");
+
+	 if(gt_affinity)
+	  MThreading::Thread_SetAffinity(GameThread, gt_affinity);
+
+	 if(vt_affinity)
+	  MThreading::Thread_SetAffinity(NULL, vt_affinity);
+	 //
+	 //
+	 //
+	 uint32 pitch32 = CurGame->fb_width; 
+	 MDFN_PixelFormat nf(MDFN_PixelFormat::ABGR32_8888);
+
+         for(int i = 0; i < 2; i++)
+	 {
+	  SoftFB[i].surface.reset(new MDFN_Surface(NULL, CurGame->fb_width, CurGame->fb_height, pitch32, nf));
+	  SoftFB[i].lw.reset(new int32[CurGame->fb_height]);
+	  memset(SoftFB[i].lw.get(), 0, sizeof(int32) * CurGame->fb_height);
+
+	  SoftFB[i].surface->Fill(0, 0, 0, 0);
+
+	  //
+	  // Debugger step mode, cheat interface, and frame advance mode rely on the previous backbuffer being valid in certain situations.  Initialize some stuff here so that
+	  // reliance will still work even immediately after startup.
+	  SoftFB[i].rect.w = std::min<int32>(16, SoftFB[i].surface->w);
+	  SoftFB[i].rect.h = std::min<int32>(16, SoftFB[i].surface->h);
+	  SoftFB[i].lw[0] = ~0;
+	 }
+
+         FPS_Init(MDFN_GetSettingUI("fps.position"), MDFN_GetSettingUI("fps.scale"), MDFN_GetSettingUI("fps.font"), MDFN_GetSettingUI("fps.textcolor"), MDFN_GetSettingUI("fps.bgcolor"));
+	 if(MDFN_GetSettingB("fps.autoenable"))
+          FPS_ToggleView();
+}
+
+// Stops and closes the running game.
+static void StopGame(void)
+{
+	CloseGame();
+
+	FPS_Kill();
+
+	for(int i = 0; i < 2; i++)
+	{
+	 SoftFB[i].surface.reset(nullptr);
+	 SoftFB[i].lw.reset(nullptr);
+	}
+
+	VTReady.store(-1, std::memory_order_release);
+	NeedVideoSync = 0;
+}
+
 int main(int argc, char *argv[])
 {
 	// SuppressErrorPopups must be set very early.
@@ -2291,6 +2420,7 @@ int main(int argc, char *argv[])
         EVMutex = MThreading::Mutex_Create();
 
 	VTWakeupSem = MThreading::Sem_Create();
+	Menu_Init();
 	//
 	Video_Init();
 	//
@@ -2320,48 +2450,10 @@ for(int zgi = 1; zgi < argc; zgi++)// start game load test loop
 
  try
  {
-        if(LoadGame(force_module_arg, needie))
-        {
-         NeedVideoSync = 1;	// Set to 1 before creating game thread.
-	 //
-	 //
-	 const uint64 vt_affinity = MDFN_GetSettingUI("affinity.video");
-         const uint64 gt_affinity = MDFN_GetSettingUI("affinity.emu");
-
-	 GameThreadRun = 1;
-	 GameThread = MThreading::Thread_Create(GameLoop, NULL, "MDFN Emulation");
-
-	 if(gt_affinity)
-	  MThreading::Thread_SetAffinity(GameThread, gt_affinity);
-
-	 if(vt_affinity)
-	  MThreading::Thread_SetAffinity(NULL, vt_affinity);
-	 //
-	 //
-	 //
-	 uint32 pitch32 = CurGame->fb_width; 
-	 MDFN_PixelFormat nf(MDFN_PixelFormat::ABGR32_8888);
-
-         for(int i = 0; i < 2; i++)
-	 {
-	  SoftFB[i].surface.reset(new MDFN_Surface(NULL, CurGame->fb_width, CurGame->fb_height, pitch32, nf));
-	  SoftFB[i].lw.reset(new int32[CurGame->fb_height]);
-	  memset(SoftFB[i].lw.get(), 0, sizeof(int32) * CurGame->fb_height);
-
-	  SoftFB[i].surface->Fill(0, 0, 0, 0);
-
-	  //
-	  // Debugger step mode, cheat interface, and frame advance mode rely on the previous backbuffer being valid in certain situations.  Initialize some stuff here so that
-	  // reliance will still work even immediately after startup.
-	  SoftFB[i].rect.w = std::min<int32>(16, SoftFB[i].surface->w);
-	  SoftFB[i].rect.h = std::min<int32>(16, SoftFB[i].surface->h);
-	  SoftFB[i].lw[0] = ~0;
-	 }
-
-         FPS_Init(MDFN_GetSettingUI("fps.position"), MDFN_GetSettingUI("fps.scale"), MDFN_GetSettingUI("fps.font"), MDFN_GetSettingUI("fps.textcolor"), MDFN_GetSettingUI("fps.bgcolor"));
-	 if(MDFN_GetSettingB("fps.autoenable"))
-          FPS_ToggleView();
-        }
+        if(!needie)
+         FromLauncher = true;
+        else if(LoadGame(force_module_arg, needie))
+         StartGame();
 	else
 	{
 	 ret = -1;
@@ -2375,7 +2467,15 @@ for(int zgi = 1; zgi < argc; zgi++)// start game load test loop
   NeedExitNow = 1;
  }
 
-	while(MDFN_LIKELY(!NeedExitNow))
+	Menu_MT_SetCanCloseGame(FromLauncher);
+
+	for(;;)
+	{
+	 // No game: the game list runs until a game starts or Mednafen quits.
+	 if(!CurGame && !NeedExitNow)
+	  RunLauncher();
+
+	while(MDFN_LIKELY(!NeedExitNow) && !NeedCloseGame)
 	{
 	 MThreading::Mutex_Lock(VTMutex);	/* Lock mutex */
 
@@ -2449,14 +2549,14 @@ for(int zgi = 1; zgi < argc; zgi++)// start game load test loop
 	//
 	//
 	//
-	CloseGame();
+	StopGame();
 
-	FPS_Kill();
+	// "Close game" (or the exit key) after starting from the game list goes
+	// back to the game list; anything else quits.
+	if(NeedExitNow || !FromLauncher)
+	 break;
 
-	for(int i = 0; i < 2; i++)
-	{
-	 SoftFB[i].surface.reset(nullptr);
-	 SoftFB[i].lw.reset(nullptr);
+	NeedCloseGame = 0;
 	}
 #if 0
 } // end game load test loop
