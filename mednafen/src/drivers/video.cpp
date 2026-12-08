@@ -2006,7 +2006,13 @@ bool Video_LauncherFrame(void)
   if(!winpos_applied && !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN))
   {
    SDL_Rect db;
-   int w = 1280, h = 900;
+   float ddpi = 0, hdpi = 0, vdpi = 0, dscale = 1.0f;
+
+   // 1280x900 at 100% display scaling, larger with the display's scaling.
+   if(!SDL_GetDisplayDPI(0, &ddpi, &hdpi, &vdpi) && hdpi > 96)
+    dscale = hdpi / 96.0f;
+
+   int w = (int)(1280 * dscale), h = (int)(900 * dscale);
 
    if(!SDL_GetDisplayUsableBounds(0, &db))
    {
