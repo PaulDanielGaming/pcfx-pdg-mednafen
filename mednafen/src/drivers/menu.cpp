@@ -652,7 +652,7 @@ static void SettingTooltip(const MDFNCS& cs)
  ImGui::TextDisabled("Default: %s", (cs.desc.default_value && cs.desc.default_value[0]) ? cs.desc.default_value : "(empty)");
 
  if(cs.game_override)
-  ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "An override file sets this for the game that is running (%s).  Changing it here saves the new value to mednafen.cfg and replaces the override until the game is loaded again.", cs.game_override);
+  ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "An override file sets this for the game that is running (%s).  A change made here is used now and saved to mednafen.cfg; the override file applies again the next time this game starts.", cs.game_override);
 
  if(const char* w = WhenApplied(cs))
   ImGui::TextUnformatted(w);

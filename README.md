@@ -30,9 +30,10 @@ Two of them are correctness bugs in Mednafen's PC-FX core that had gone unfound 
 9. [Console-measured port, video and sound timing (2026-11-30)](#9-console-measured-port-video-and-sound-timing-2026-11-30), diagnostic disc D4
 10. [Console-measured CPU, video, sound and drive timing (2026-11-30)](#10-console-measured-cpu-video-sound-and-drive-timing-from-diagnostic-disc-d5-2026-11-30), diagnostic disc D5
 11. [Power-on hang fix](#11-power-on-hang-fix-huc6270vdccpp), uninitialised VDC phase
-12. [Settings](#settings)
-13. [Files changed and building](#files-changed)
-14. [What was ruled out](#what-was-ruled-out)
+12. [Built-in menu](#12-built-in-menu-driversmenucpp), settings and a game list inside Mednafen
+13. [Settings](#settings)
+14. [Files changed and building](#files-changed)
+15. [What was ruled out](#what-was-ruled-out)
 
 ---
 
@@ -592,9 +593,30 @@ Some launches hung at power-on with a black window, the emulation thread at full
 
 ---
 
+## 12. Built-in menu (`drivers/menu.cpp`)
+
+Settings are changed from inside Mednafen, during a game, with no editing of `mednafen.cfg` and no separate front end. The menu is drawn over the game picture with Dear ImGui 1.93.1 (MIT, in `mednafen/src/drivers/imgui`) and needs the OpenGL video driver. Keyboard and mouse both work throughout.
+
+**In a game.** F4 (`command.toggle_menu`) opens the menu and pauses the game. Escape, F4 or Resume game closes it. With "Game keeps running" ticked, the game runs behind the menu without input, so colour changes show as they are made. The pages:
+
+- Picture: the shader, the options of the selected CRT preset beside the build's calibrated values (section 3), scaling and display.
+- Colour (PC-FX): `pcfx.chroma_gain` and `pcfx.gamma`, which now take effect while a game runs.
+- Accuracy (PC-FX): the hardware-measured settings of sections 6 to 10, in the groups Mednaffe uses.
+- All settings: every setting of every system, by section, with a search box.
+
+Each change is applied by the emulation thread, video or sound is re-initialised when the setting needs it, and `mednafen.cfg` is saved at once. A setting read only when a game starts is marked "next game". A setting that an override file (`pcfx.cfg`, or the game's file in `pgconfig`) sets for the running game is marked "override". A change to it in the menu is used at once and saved to `mednafen.cfg`, and the override file applies again the next time that game starts.
+
+**Game list.** Started without a game, Mednafen opens a game list with the recent games (up to 20), a folder browser that shows folders and the file types the build loads, and the settings pages on a second tab. A double-click or Enter starts a game. After a game started from the list, the exit key and Close game in the menu go back to the list. Started with a game on the command line, as Mednaffe starts it, Mednafen behaves as before. The last folder and the recent games are kept in `pdg_launcher.txt` in the Mednafen folder.
+
+The CRT parameters are listed under the names the presets use, without descriptions.
+
+Tested on Linux (Xvfb, Mesa llvmpipe): every page; each shader selected from the menu during a game; CRT parameter, colour and fullscreen changes; the override marker; the game list with the recent list, the folder browser, the exit key and Close game; a game on the command line. The input-movie replays of Queen of Queens Disc A, Zenki FX, Far East of Eden and Battle Heat play as before. The Windows build compiles; it has not been run on Windows.
+
+---
+
 ## Settings
 
-All in `mednafen.cfg`, no rebuild needed:
+All in `mednafen.cfg`, no rebuild needed, and all available in the built-in menu (section 12):
 
 ```
 pcfx.chroma_gain       0.5–2.0    colour purity, 1.0 = plain BT.601, default 0.93 (fitted to hardware, section 2)
@@ -683,7 +705,16 @@ mednafen/src/drivers/shader_crt.inc, shader_crt_data.inc
 mednafen/src/drivers/opengl.cpp, opengl.h
                                       framebuffer objects, OpenGL 3.0 entry points, pass hooks
                                       after the frame upload
-mednafen/src/drivers/video.cpp        "ravu" and CRT preset shader choices, CRT parameter settings
+mednafen/src/drivers/video.cpp        "ravu" and CRT preset shader choices, CRT parameter settings,
+                                      menu drawing and the game list's window (section 12)
+mednafen/src/drivers/menu.cpp, menu.h built-in menu and game list (section 12)
+mednafen/src/drivers/imgui_gl.cpp, imgui_gl.h
+                                      Dear ImGui's OpenGL 2 renderer on run-time GL functions
+mednafen/src/drivers/imgui/           Dear ImGui 1.93.1, unmodified (core, SDL2 and OpenGL 2 backends)
+mednafen/src/drivers/main.cpp, main.h game list loop, settings saved after each menu change
+mednafen/src/drivers/input.cpp        command.toggle_menu (F4)
+mednafen/src/drivers/Makefile.am, Makefile.in
+                                      menu and Dear ImGui sources
 tools/genravu.py                      generates shader_ravu.inc from the mpv shader
 tools/gencrt.py                       generates shader_crt_data.inc from libretro slang presets
 ```
@@ -694,7 +725,9 @@ Section 9 changes `pcfx.cpp`, `io-handler.inc` and `mem-handler.inc` (VRAM read 
 
 Section 10 changes `hw_cpu/v810/v810_cpu.cpp`, `v810_cpu.h` and `v810_oploop.inc` (floating point, MOVBSU, interrupt entry, off unless the PC-FX sets them), `huc6270/vdc.cpp` and `vdc.h` (sprite limit from the line's timing), `king.cpp` and `king.h` (line length for the sprite limit, KING status bit 14, the drive's clock at a bus reset), `cdrom/scsicd.cpp` (unit attention, read-ahead, backward seek table, PC-FX only), `soundbox.cpp` (PSG level) and `pcfx.cpp` (settings).
 
-Everything else is stock. `shader_ravu.inc`, `shader_crt.inc` and `shader_crt_data.inc` are `#include`d into `shader.cpp` rather than compiled separately, so **no build-system change is needed**. The CI runs `configure` and `make` without `autoreconf`, and a `Makefile.am` edit would be silently ignored.
+Section 12 also changes `king.cpp`, `king.h` and `pcfx.cpp` (colour settings applied while a game runs).
+
+Everything else is stock. `shader_ravu.inc`, `shader_crt.inc` and `shader_crt_data.inc` are `#include`d into `shader.cpp` rather than compiled separately. The built-in menu adds source files, listed in `src/drivers/Makefile.am` and in the committed `src/drivers/Makefile.in`. The CI runs `configure` and `make` without `autoreconf` and builds from the committed `Makefile.in`, so a `Makefile.am` edit alone would be ignored.
 
 Build exactly as upstream: see `README_linux_compile.md`, `README_Windows_compile.md`, `README_macOS_compile.md`. `build_windows.sh` cross-compiles the Windows binary on Linux using the same Fedora container recipe the CI uses.
 
@@ -729,6 +762,6 @@ Recorded so nobody re-treads it.
 
 ## Licence
 
-Mednafen is GPL-2, © Mednafen Team. RAVU (`shader_ravu.inc`, generated from `ravu-r2-rgb.hook` in bjin's [mpv-prescalers](https://github.com/bjin/mpv-prescalers)) is LGPL-3.0-or-later (text in `mednafen/src/drivers/LICENSE_RAVU_LGPL-3.0.txt`). The CRT presets in `shader_crt_data.inc` are generated from libretro/slang-shaders: crt-guest-advanced, -ntsc and -hd © guest(r), GPL-2.0-or-later; crt-easymode by EasyMode, GPL; crt-beans © 2024 Andrew Duffey, MIT (text in `mednafen/src/drivers/LICENSE_CRT_BEANS_MIT.txt`), with its blue-noise texture by Calinou, CC0. The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify. Mednaffe (`mednaffe/`) is © AmatCoder, GPL-3.0-or-later (`mednaffe/COPYING`), and the PDG changes to it are under the same licence.
+Mednafen is GPL-2, © Mednafen Team. RAVU (`shader_ravu.inc`, generated from `ravu-r2-rgb.hook` in bjin's [mpv-prescalers](https://github.com/bjin/mpv-prescalers)) is LGPL-3.0-or-later (text in `mednafen/src/drivers/LICENSE_RAVU_LGPL-3.0.txt`). The CRT presets in `shader_crt_data.inc` are generated from libretro/slang-shaders: crt-guest-advanced, -ntsc and -hd © guest(r), GPL-2.0-or-later; crt-easymode by EasyMode, GPL; crt-beans © 2024 Andrew Duffey, MIT (text in `mednafen/src/drivers/LICENSE_CRT_BEANS_MIT.txt`), with its blue-noise texture by Calinou, CC0. The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify. Mednaffe (`mednaffe/`) is © AmatCoder, GPL-3.0-or-later (`mednaffe/COPYING`), and the PDG changes to it are under the same licence. Dear ImGui (`mednafen/src/drivers/imgui`) is © 2014-2026 Omar Cornut, MIT (text in `mednafen/src/drivers/imgui/LICENSE.txt`).
 
 — Paul Daniel

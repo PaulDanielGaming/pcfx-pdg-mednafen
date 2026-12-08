@@ -1,7 +1,7 @@
 ================================================================
 PC-FX PDG Mednafen : change log
                    : Paul Daniel
-                   : last updated 2026-12-07
+                   : last updated 2026-12-08
 ================================================================
 
   Five improvements, across four files and the OpenGL driver,
@@ -42,6 +42,11 @@ PC-FX PDG Mednafen : change log
          timing                         scsicd.cpp,
                                         soundbox.cpp, pcfx.cpp
      11. power-on hang fix              huc6270/vdc.cpp
+     12. built-in menu and game list    drivers/menu.cpp,
+                                        imgui_gl.cpp, imgui/,
+                                        main.cpp, video.cpp,
+                                        input.cpp, king.cpp,
+                                        pcfx.cpp
 
   The seek latency derives from David Shadoff's PC Engine CD
   work — it reuses the existing get_pce_cd_seek_ms model. Two
@@ -49,7 +54,7 @@ PC-FX PDG Mednafen : change log
   (gameblabla), one resting on a hardware measurement by David
   Shadoff. Section 8 has the details. Section 9 covers item 7,
   section 10 item 8, section 11 item 9 and section 12 item 10.
-  Section 18 covers item 11.
+  Section 18 covers item 11, section 19 item 12.
   Sections 15 to 17 cover item 5; section 15 also covers
   the colour recalibration.
 
@@ -1182,9 +1187,69 @@ PC-FX PDG Mednafen : change log
     untested there, as no PC Engine game was available.
 
 ================================================================
+19. BUILT-IN MENU AND GAME LIST (Dec 8 2026)
+----------------------------------------------------------------
+
+  PROBLEM
+    Settings could be changed only by editing mednafen.cfg or
+    through a separate front end (Mednaffe), with Mednafen
+    closed. Shader and colour settings could not be compared
+    against the running game.
+
+  CHANGE
+    Menu drawn over the game with Dear ImGui 1.93.1 (MIT,
+    drivers/imgui, unmodified). OpenGL video driver only.
+    imgui_gl.cpp builds ImGui's OpenGL 2 renderer on GL
+    functions fetched with SDL_GL_GetProcAddress, as opengl.cpp
+    does, so no OpenGL library is linked. The menu sets aside
+    Mednafen's shader program, texture unit and buffer bindings
+    while it draws, and resets the current colour afterwards.
+
+    command.toggle_menu, default F4, opens the menu and pauses
+    the game (PauseGameLoop). Escape, F4 or Resume game closes
+    it. Key and mouse events go to the menu while it is open;
+    key releases still reach the game thread. Optional: the
+    game keeps running behind the menu, without input.
+
+    Pages: Picture (shader, CRT preset parameters beside the
+    calibrated values, scaling, display), Colour and Accuracy
+    (PC-FX), All settings (every system, by section, search).
+    The main thread queues each change; the game thread applies
+    it with MDFNI_SetSetting, calls GT_ReinitVideo or
+    GT_ReinitSound when the setting needs it and saves
+    mednafen.cfg. Settings read only at game start are marked
+    "next game"; settings an override file sets for the
+    running game are marked "override".
+
+    pcfx.chroma_gain and pcfx.gamma have a change notification
+    (KING_ColourSettingChanged) that rebuilds the colour tables
+    while a game runs.
+
+    No game on the command line (or no arguments): a game list
+    with recent games (pdg_launcher.txt, up to 20), a folder
+    browser and the settings pages. The exit key and Close game
+    return to it after a game started from it. A game on the
+    command line behaves as before. Test and benchmark options
+    without a game still exit.
+
+  RESULT
+    Linux (Xvfb, Mesa llvmpipe): every page; each shader
+    selected from the menu during a game; CRT parameters by
+    typing and by the step buttons; chroma gain visible while
+    the game runs; fullscreen on and off; the override marker
+    with a pcfx.cfg override; the game list, recent list,
+    folder browser, exit key, Close game and Quit; a game on
+    the command line still quits on the exit key. Replays of
+    the input movies of section 16 with crt_easymode at
+    810x580: Queen of Queens Disc A, Zenki FX, Far East of Eden
+    and Battle Heat play as before. Windows build compiles; not
+    run on Windows.
+
+================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------
-  All live in mednafen.cfg, no rebuild needed.
+  All live in mednafen.cfg, no rebuild needed, and all are in
+  the built-in menu (section 19).
 
   pcfx.cd_seek_model           1    1 console seek table, 0 scaled
                                     PC Engine curve
