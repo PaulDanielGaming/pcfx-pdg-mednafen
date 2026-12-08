@@ -1,0 +1,70 @@
+PC-FX PDG Mednafen for Windows: components and licences
+=======================================================
+
+Licence texts are in this folder (COPYING) and in the licenses folder.
+
+
+mednafen.exe
+------------
+Mednafen
+  (c) Mednafen Team. GNU General Public License, version 2.
+  Text: COPYING
+
+PC-FX PDG changes to Mednafen
+  Same licence as the code they modify (GPL version 2).
+  Text: COPYING
+
+V810 flag-use stall and timer zero flag fix
+  Ported from PCFXemu by gameblabla (commits cc3ab0b and 5b28a36).
+  GPL version 2. Text: COPYING
+
+PC Engine CD seek table (seektime_pce.h)
+  (c) 2022 Dave Shadoff. Part of Mednafen, GPL version 2.
+  Text: COPYING
+
+RAVU shader (ravu-r2-rgb, from bjin's mpv-prescalers)
+  GNU Lesser General Public License, version 3 or later.
+  Text: licenses\LICENSE_RAVU_LGPL-3.0.txt and
+        licenses\LICENSE_GPL-3.0.txt (the GPL version 3 terms the
+        LGPL version 3 incorporates)
+
+CRT shader presets (from libretro slang-shaders)
+  crt-guest-advanced, crt-guest-advanced-ntsc, crt-guest-advanced-hd
+    (c) guest(r). GPL version 2 or later. Text: COPYING
+  crt-easymode
+    EasyMode. GPL. Text: COPYING
+  crt-beans
+    (c) 2024 Andrew Duffey. MIT licence.
+    Text: licenses\LICENSE_CRT_BEANS_MIT.txt
+  crt-beans blue-noise texture
+    Calinou. CC0 1.0. Text: licenses\LICENSE_CC0-1.0.txt
+
+Dear ImGui 1.93.1 (built-in menu)
+  (c) 2014-2026 Omar Cornut. MIT licence.
+  Text: licenses\LICENSE_DEAR_IMGUI_MIT.txt
+
+GNU C++ standard library (linked into mednafen.exe)
+  GPL version 3 with the GCC Runtime Library Exception.
+  Text: licenses\mingw64-gcc-c++ (the Fedora package's licence
+        files) and licenses\LICENSE_GPL-3.0.txt
+
+
+DLLs
+----
+licenses\DLL_PACKAGES.txt lists the Fedora mingw64 package each DLL
+comes from. Each package's licence files are in licenses\<package>.
+
+SDL2.dll              Simple DirectMedia Layer 2     zlib licence
+libFLAC-*.dll         FLAC, Xiph.Org Foundation      BSD-style licence
+libogg-*.dll          Ogg, Xiph.Org Foundation       BSD-style licence
+zlib1.dll             zlib                           zlib licence
+iconv.dll             win-iconv                      public domain
+libgcc_s_seh-1.dll    GCC runtime                    GPL version 3 with the
+libssp-0.dll                                         GCC Runtime Library
+                                                     Exception
+libwinpthread-1.dll   mingw-w64 winpthreads          MIT and BSD-style
+
+
+Source code
+-----------
+https://github.com/PaulDanielGaming/pcfx-pdg-mednafen
