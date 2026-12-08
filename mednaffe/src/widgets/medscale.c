@@ -71,7 +71,11 @@ med_scale_real_medrange_get_value (IMedRange* base)
   MedScalePrivate* priv = med_scale_get_instance_private (self);
 
   g_free(priv->value);
-  priv->value = g_strdup_printf ("%.*f", gtk_scale_get_digits ((GtkScale*) self), gtk_range_get_value ((GtkRange*) self));
+  /* Mednafen reads a dot as the decimal separator whatever the system locale */
+  gchar format[16];
+  gchar buf[G_ASCII_DTOSTR_BUF_SIZE];
+  g_snprintf (format, sizeof (format), "%%.%df", gtk_scale_get_digits ((GtkScale*) self));
+  priv->value = g_strdup (g_ascii_formatd (buf, sizeof (buf), format, gtk_range_get_value ((GtkRange*) self)));
 
   return priv->value;
 }

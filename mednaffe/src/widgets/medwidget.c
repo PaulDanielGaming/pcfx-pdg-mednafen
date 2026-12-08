@@ -172,6 +172,11 @@ med_widget_set_modified (MedWidget* self,
     {
       gchar* key = g_strconcat("-", med_widget_get_command (self), NULL);
       g_hash_table_insert (table, key, g_strdup(med_widget_get_value (self)));
+
+      /* The main window writes pending changes into mednafen.cfg shortly after */
+      void (*changed) (gpointer) = g_object_get_data ((GObject*) toplevel, "setting-changed");
+      if (changed)
+        changed (toplevel);
     }
   }
 }

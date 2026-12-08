@@ -223,6 +223,14 @@ path_combo_box_set_dirs (PathComboBox* self,
     GtkTreeIter iter;
     gchar** values = g_strsplit (st[i], ",", -1);
 
+    /* A folder entry has eight fields; skip one that is damaged or empty */
+    if (g_strv_length (values) < 8)
+    {
+      g_strfreev (values);
+      i++;
+      continue;
+    }
+
     gint a = g_ascii_strtoll (values[6], NULL, 0);
     gint b = g_ascii_strtoll (values[7], NULL, 0);
 

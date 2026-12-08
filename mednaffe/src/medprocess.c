@@ -22,6 +22,7 @@
  */
 
 
+#include <string.h>
 #include <gio/gio.h>
 #include "widgets/marshallers.h"
 #include "medprocess.h"
@@ -115,7 +116,11 @@ med_process_read_conf (MedProcess* self)
   fis = g_file_read (file, NULL, NULL);
 
   if (fis)
+  {
     dis = g_data_input_stream_new ((GInputStream*) fis);
+    /* A cfg saved with CR+LF endings must not leave a CR on every value */
+    g_data_input_stream_set_newline_type (dis, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+  }
   else return;
 
   if (dis)
@@ -156,6 +161,105 @@ med_process_read_conf (MedProcess* self)
   g_object_unref (dis);
   g_object_unref (fis);
   g_object_unref (file);
+}
+
+
+/* Writes each setting in changes (name -> value) into mednafen.cfg in place and
+ * updates the table to match.  Every other line, comments and line endings
+ * included, is kept byte for byte.  A setting with no line in the file is not
+ * added; its name goes into missing.  The file is replaced atomically. */
+gboolean
+med_process_write_conf (MedProcess* self,
+                        GHashTable* changes,
+                        GString* missing,
+                        GError** error)
+{
+  g_return_val_if_fail (self != NULL, FALSE);
+  g_return_val_if_fail (changes != NULL, FALSE);
+
+  if (self->MedConfPath == NULL)
+  {
+    g_set_error_literal (error, G_FILE_ERROR, G_FILE_ERROR_NOENT, "mednafen.cfg not found");
+    return FALSE;
+  }
+
+  gchar* contents = NULL;
+  gsize length = 0;
+
+  if (!g_file_get_contents (self->MedConfPath, &contents, &length, error))
+    return FALSE;
+
+  GHashTable* found = g_hash_table_new (g_str_hash, g_str_equal);
+  GString* out = g_string_sized_new (length + 256);
+  const gchar* p = contents;
+  const gchar* end = contents + length;
+
+  while (p < end)
+  {
+    const gchar* nl = memchr (p, '\n', end - p);
+    const gchar* line_end = nl ? nl : end;
+    const gchar* text_end = line_end;
+
+    if ((text_end > p) && (text_end[-1] == '\r'))
+      text_end--;
+
+    const gchar* space = memchr (p, ' ', text_end - p);
+    gboolean replaced = FALSE;
+
+    if ((space != NULL) && (space > p) && (p[0] != ';'))
+    {
+      gchar* name = g_strndup (p, space - p);
+      gpointer key;
+      gpointer value;
+
+      if (g_hash_table_lookup_extended (changes, name, &key, &value))
+      {
+        g_string_append_len (out, p, space - p + 1);
+        g_string_append (out, (const gchar*) value);
+        g_string_append_len (out, text_end, line_end - text_end);
+        g_hash_table_add (found, key);
+        g_hash_table_replace (self->table, g_strdup (name), g_strdup ((const gchar*) value));
+        replaced = TRUE;
+      }
+
+      g_free (name);
+    }
+
+    if (!replaced)
+      g_string_append_len (out, p, line_end - p);
+
+    if (nl)
+      g_string_append_c (out, '\n');
+
+    p = nl ? nl + 1 : end;
+  }
+
+  if (missing != NULL)
+  {
+    GHashTableIter iter;
+    gpointer key;
+
+    g_hash_table_iter_init (&iter, changes);
+    while (g_hash_table_iter_next (&iter, &key, NULL))
+    {
+      if (!g_hash_table_contains (found, key))
+      {
+        g_string_append (missing, (const gchar*) key);
+        g_string_append_c (missing, ' ');
+      }
+    }
+  }
+
+  gboolean ok = TRUE;
+
+  if (g_hash_table_size (found) > 0)
+    ok = g_file_set_contents (self->MedConfPath, out->str, out->len, error);
+
+  g_hash_table_destroy (found);
+  g_string_free (out, TRUE);
+  g_free (contents);
+
+  return ok;
 }
 
 

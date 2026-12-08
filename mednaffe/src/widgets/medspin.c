@@ -72,7 +72,11 @@ med_spin_real_medrange_get_value (IMedRange* base)
 
   gdouble value = gtk_spin_button_get_value ((GtkSpinButton*) self);
   g_free (priv->value);
-  priv->value = g_strdup_printf ("%.*f", gtk_spin_button_get_digits ((GtkSpinButton*) self), value);
+  /* Mednafen reads a dot as the decimal separator whatever the system locale */
+  gchar format[16];
+  gchar buf[G_ASCII_DTOSTR_BUF_SIZE];
+  g_snprintf (format, sizeof (format), "%%.%df", gtk_spin_button_get_digits ((GtkSpinButton*) self));
+  priv->value = g_strdup (g_ascii_formatd (buf, sizeof (buf), format, value));
 
   return priv->value;
 }

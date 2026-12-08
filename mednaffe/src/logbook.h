@@ -46,6 +46,7 @@ Logbook* logbook_new (void);
 void logbook_write_log (Logbook* self, LogbookLogTab tab, const gchar* line);
 void logbook_delete_log (Logbook* self, LogbookLogTab tab);
 gchar* logbook_get_last_line (Logbook* self);
+gchar* logbook_get_emu_text (Logbook* self);
 
 G_END_DECLS
 

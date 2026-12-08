@@ -44,6 +44,7 @@ GType med_process_get_type (void) G_GNUC_CONST;
 MedProcess* med_process_new (gchar* path);
 
 void med_process_read_conf (MedProcess* self);
+gboolean med_process_write_conf (MedProcess* self, GHashTable* changes, GString* missing, GError** error);
 void med_process_exec_emu (MedProcess* self, gchar** command);
 
 G_END_DECLS

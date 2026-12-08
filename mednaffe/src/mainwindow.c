@@ -22,6 +22,7 @@
  */
 
 
+#include <string.h>
 #include "mainwindow.h"
 
 #include "about.h"
@@ -86,6 +87,10 @@ struct _MainWindowPrivate {
   const gchar* navlaunch;
 
   GSList* recent_files;
+
+  gboolean running;
+  guint flush_source;
+  GHashTable* temp_restore;
 };
 
 
@@ -204,9 +209,124 @@ main_window_set_all_values (MainWindow* self, GtkWidget* topwidget)
       tmp = g_hash_table_lookup (priv->med_process->table, command);
 
     if (tmp)
+    {
+      /* Showing what mednafen.cfg holds is not a change to save back */
+      gboolean updated = med_widget_get_updated (it->data);
+      med_widget_set_updated (it->data, TRUE);
       med_widget_set_value (it->data, tmp);
+      med_widget_set_updated (it->data, updated);
+    }
   }
   g_slist_free (visible_list);
+}
+
+
+static void main_window_show_error (MainWindow* self, const gchar* msg);
+
+
+/* Writes the settings changed in the window into mednafen.cfg.  Nothing is
+ * held back for the next launch and nothing is passed as a command-line flag,
+ * so mednafen.cfg always matches what the window shows. */
+static gboolean
+main_window_flush_settings (MainWindow* self)
+{
+  g_return_val_if_fail (self != NULL, FALSE);
+  MainWindowPrivate* priv = main_window_get_instance_private (self);
+
+  if (priv->flush_source != 0)
+  {
+    g_source_remove (priv->flush_source);
+    priv->flush_source = 0;
+  }
+
+  if (priv->running)
+    return TRUE;
+
+  GHashTable* changes = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+  GHashTableIter iter;
+  gpointer key, value;
+
+  g_hash_table_iter_init (&iter, priv->med_process->table);
+  while (g_hash_table_iter_next (&iter, &key, &value))
+  {
+    const gchar* k = key;
+    if (k[0] == '-')
+    {
+      g_hash_table_replace (changes, g_strdup (k + 1), g_strdup (value ? value : ""));
+      g_hash_table_iter_remove (&iter);
+    }
+  }
+
+  if (g_hash_table_size (changes) == 0)
+  {
+    g_hash_table_destroy (changes);
+    return TRUE;
+  }
+
+  GString* missing = g_string_new (NULL);
+  GError* err = NULL;
+  gboolean ok = med_process_write_conf (priv->med_process, changes, missing, &err);
+
+  if (ok)
+  {
+    GString* msg = g_string_new ("Saved to mednafen.cfg:\n");
+
+    g_hash_table_iter_init (&iter, changes);
+    while (g_hash_table_iter_next (&iter, &key, &value))
+    {
+      gchar* needle = g_strconcat (" ", (gchar*) key, " ", NULL);
+      gchar* hay = g_strconcat (" ", missing->str, NULL);
+      gboolean saved = (strstr (hay, needle) == NULL);
+      g_free (needle);
+      g_free (hay);
+
+      if (saved)
+        g_string_append_printf (msg, "  %s %s\n", (gchar*) key, (gchar*) value);
+    }
+
+    if (missing->len > 0)
+      g_string_append_printf (msg, "Not in mednafen.cfg, so not saved: %s\n", missing->str);
+
+    logbook_write_log (priv->logbook, LOGBOOK_LOG_TAB_FRONTEND, msg->str);
+    g_string_free (msg, TRUE);
+  }
+  else
+  {
+    gchar* msg = g_strconcat ("Settings could not be saved to mednafen.cfg:\n  ",
+                              err ? err->message : "unknown error", "\n", NULL);
+    main_window_show_error (self, msg);
+    g_free (msg);
+  }
+
+  g_clear_error (&err);
+  g_string_free (missing, TRUE);
+  g_hash_table_destroy (changes);
+
+  return ok;
+}
+
+
+static gboolean
+main_window_flush_timeout (gpointer self)
+{
+  MainWindowPrivate* priv = main_window_get_instance_private ((MainWindow*) self);
+
+  priv->flush_source = 0;
+  main_window_flush_settings ((MainWindow*) self);
+
+  return G_SOURCE_REMOVE;
+}
+
+
+static void
+main_window_setting_changed (gpointer self)
+{
+  MainWindowPrivate* priv = main_window_get_instance_private ((MainWindow*) self);
+
+  if (priv->flush_source != 0)
+    g_source_remove (priv->flush_source);
+
+  priv->flush_source = g_timeout_add (400, main_window_flush_timeout, self);
 }
 
 
@@ -248,29 +368,10 @@ main_window_build_command (MainWindow* self, const gchar* game_path)
   command = g_new0 (gchar*, 3);
   command[0] = g_strdup (priv->med_process->MedExePath);
 
-  GHashTableIter iter;
-  gpointer key, value;
   gint i = 1;
 
-  g_hash_table_iter_init (&iter, priv->med_process->table);
-  while (g_hash_table_iter_next (&iter, &key, &value))
-  {
-    gchar* k = (gchar*)key;
-    if (k[0] == '-')
-    {
-      command = g_renew (gchar*, command, i+2+2);
-
-      command[i] = g_strdup (key);
-      i++;
-#ifdef G_OS_WIN32
-      command[i] = g_strconcat ("\"", value, "\"", NULL);
-#else
-      command[i] = g_strdup (value);
-#endif
-      i++;
-    }
-  }
-
+  /* Settings changed in the window are already in mednafen.cfg
+     (main_window_flush_settings); only the Additional Command goes on the line. */
   gchar* custom = g_strdup (gtk_entry_get_text (priv->custom_entry));
   g_strstrip (custom);
 
@@ -282,6 +383,16 @@ main_window_build_command (MainWindow* self, const gchar* game_path)
     gint j = 0;
     while (pch[j])
     {
+      /* Mednafen saves command-line settings into mednafen.cfg on exit.  Keep
+         the current value of each setting named here so it can be put back
+         after the game, which makes the Additional Command temporary. */
+      if ((pch[j][0] == '-') && (pch[j][1] != '\0'))
+      {
+        const gchar* old = g_hash_table_lookup (priv->med_process->table, pch[j] + 1);
+        if (old != NULL)
+          g_hash_table_replace (priv->temp_restore, g_strdup (pch[j] + 1), g_strdup (old));
+      }
+
       command[i] = g_strdup (pch[j]);
       i++;
       j++;
@@ -311,6 +422,12 @@ main_window_paned_list_launched (PanedList* _sender,
 
   if ((selection != NULL) && (priv->sensitive))
   {
+    if (!main_window_flush_settings (mw))
+      return;
+
+    g_hash_table_remove_all (priv->temp_restore);
+    priv->running = TRUE;
+
     main_window_set_all_sensitive (mw, FALSE, priv->show_tooltips);
 
     const gchar *action = med_widget_get_value ((MedWidget*) priv->preferences->action_launch);
@@ -422,6 +539,68 @@ main_window_show_error (MainWindow* self,
 }
 
 
+/* Mednafen applies <module>.cfg and pgconfig/<game>.<module>.cfg on top of
+   mednafen.cfg.  Returns a description of each override file the last run
+   loaded, with the settings in it, or NULL when none was loaded. */
+static gchar*
+main_window_find_overrides (const gchar* log)
+{
+  if (log == NULL)
+    return NULL;
+
+  GString* found = g_string_new (NULL);
+  gchar** lines = g_strsplit (log, "\n", -1);
+
+  for (gint i = 0; lines[i] != NULL; i++)
+  {
+    gchar* line = g_strstrip (g_strdup (lines[i]));
+
+    if (g_str_has_prefix (line, "Loading override settings from \""))
+    {
+      const gchar* first = strchr (line, '"');
+      const gchar* last = strrchr (line, '"');
+      gchar* next = (lines[i + 1] != NULL) ? g_strstrip (g_strdup (lines[i + 1])) : g_strdup ("");
+
+      if ((last > first) && g_str_has_prefix (next, "Loaded "))
+      {
+        gchar* path = g_strndup (first + 1, last - first - 1);
+        gchar* contents = NULL;
+
+        g_string_append_printf (found, "%s\n", path);
+
+        if (g_file_get_contents (path, &contents, NULL, NULL))
+        {
+          gchar** cl = g_strsplit (contents, "\n", -1);
+
+          for (gint j = 0; cl[j] != NULL; j++)
+          {
+            gchar* c = g_strstrip (g_strdup (cl[j]));
+
+            if ((c[0] != '\0') && (c[0] != ';'))
+              g_string_append_printf (found, "    %s\n", c);
+
+            g_free (c);
+          }
+
+          g_strfreev (cl);
+          g_free (contents);
+        }
+
+        g_free (path);
+      }
+
+      g_free (next);
+    }
+
+    g_free (line);
+  }
+
+  g_strfreev (lines);
+
+  return g_string_free (found, found->len == 0);
+}
+
+
 static void
 main_window_process_exec_emu_ended (MedProcess* sender,
                                     gint status,
@@ -465,12 +644,67 @@ main_window_process_exec_emu_ended (MedProcess* sender,
   else if (g_strcmp0 (action, "hide") == 0)
     gtk_widget_show ((GtkWidget*) mw);
 
+  priv->running = FALSE;
+
+  /* Mednafen has just saved the Additional Command settings into mednafen.cfg;
+     put back the values they had before the game. */
+  if (g_hash_table_size (priv->temp_restore) > 0)
+  {
+    GError* err = NULL;
+
+    if (med_process_write_conf (priv->med_process, priv->temp_restore, NULL, &err))
+    {
+      GString* msg = g_string_new ("Additional Command settings put back after the game:\n");
+      GHashTableIter iter;
+      gpointer key, value;
+
+      g_hash_table_iter_init (&iter, priv->temp_restore);
+      while (g_hash_table_iter_next (&iter, &key, &value))
+        g_string_append_printf (msg, "  %s %s\n", (gchar*) key, (gchar*) value);
+
+      logbook_write_log (priv->logbook, LOGBOOK_LOG_TAB_FRONTEND, msg->str);
+      g_string_free (msg, TRUE);
+    }
+    else
+    {
+      gchar* msg = g_strconcat ("Additional Command settings could not be put back in mednafen.cfg:\n  ",
+                                err ? err->message : "unknown error", "\n", NULL);
+      main_window_show_error (mw, msg);
+      g_free (msg);
+    }
+
+    g_clear_error (&err);
+    g_hash_table_remove_all (priv->temp_restore);
+  }
+
+  main_window_flush_settings (mw);
+
   main_window_set_all_sensitive (mw, TRUE, priv->show_tooltips);
 
   med_process_read_conf (priv->med_process);
   main_window_set_all_values (mw, (GtkWidget*)mw);
 
   logbook_write_log (priv->logbook, LOGBOOK_LOG_TAB_FRONTEND, "End of execution caught\n");
+
+  gchar* emu_log = logbook_get_emu_text (priv->logbook);
+  gchar* overrides = main_window_find_overrides (emu_log);
+  g_free (emu_log);
+
+  if (overrides != NULL)
+  {
+    gchar* msg = g_strconcat ("Override files applied on top of mednafen.cfg for this game:\n\n", overrides,
+                              "\nThe settings in these files win over what Mednaffe shows. "
+                              "Edit or delete a file to stop it overriding.\n", NULL);
+
+    logbook_write_log (priv->logbook, LOGBOOK_LOG_TAB_FRONTEND, msg);
+
+    GtkWidget* dialog = gtk_message_dialog_new ((GtkWindow*) mw, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_OK, "%s", msg);
+    gtk_dialog_run ((GtkDialog*) dialog);
+    gtk_widget_destroy (dialog);
+
+    g_free (msg);
+    g_free (overrides);
+  }
 }
 
 
@@ -718,22 +952,6 @@ main_window_menu_quit (GtkMenuItem* sender,
 
 
 static void
-save_mods (GKeyFile *key, GHashTable* tab)
-{
-  GHashTableIter iter;
-  gpointer command, value;
-
-  g_hash_table_iter_init (&iter, tab);
-  while (g_hash_table_iter_next (&iter, &command, &value))
-  {
-    gchar* com = (gchar*)command;
-    if (com[0] == '-')
-      g_key_file_set_string(key, "EMU", (gchar*)command, (gchar*)value);
-  }
-}
-
-
-static void
 save_preflist_func (gconstpointer data, gpointer self)
 {
   const gchar* command = med_widget_get_command ((MedWidget*)data);
@@ -789,7 +1007,7 @@ main_window_save_settings (MainWindow* self)
   }
 
   g_slist_foreach (priv->preferences->list, (GFunc) save_preflist_func, key);
-  save_mods (key, priv->med_process->table);
+  main_window_flush_settings (self);
 
 #ifdef G_OS_WIN32
   gint theme = gtk_combo_box_get_active (GTK_COMBO_BOX(priv->preferences->change_theme));
@@ -967,20 +1185,32 @@ main_window_menu_show_preferences (GtkMenuItem* sender,
 }
 
 
+/* Earlier Mednaffe versions kept unsent changes in an [EMU] group and passed
+   them as flags on the next launch, overriding mednafen.cfg.  They are listed
+   in the log and dropped; mednafen.cfg is left as it is. */
 static void
-load_mods (GKeyFile* key, GHashTable* tab)
+discard_old_mods (GKeyFile* key, Logbook* logbook)
 {
   gchar** commands = g_key_file_get_keys (key, "EMU", NULL, NULL);
-  gint i = 0;
 
-  while (commands[i])
+  if ((commands != NULL) && (commands[0] != NULL))
   {
-    gchar* value = g_key_file_get_string (key, "EMU", commands[i], NULL);
-    g_hash_table_insert (tab, commands[i], value);
-    i++;
+    GString* msg = g_string_new ("Discarded unsent changes left by an earlier Mednaffe (mednafen.cfg kept as is):\n");
+    gint i = 0;
+
+    while (commands[i])
+    {
+      gchar* value = g_key_file_get_string (key, "EMU", commands[i], NULL);
+      g_string_append_printf (msg, "  %s %s\n", commands[i][0] == '-' ? commands[i] + 1 : commands[i], value ? value : "");
+      g_free (value);
+      i++;
+    }
+
+    logbook_write_log (logbook, LOGBOOK_LOG_TAB_FRONTEND, msg->str);
+    g_string_free (msg, TRUE);
   }
 
-  g_free (commands);
+  g_strfreev (commands);
 }
 
 
@@ -1028,7 +1258,7 @@ main_window_load_settings (MainWindow* self)
   g_slist_foreach (priv->preferences->list, (GFunc)load_preflist_func, key);
 
   if (g_key_file_has_group (key, "EMU"))
-    load_mods(key, priv->med_process->table);
+    discard_old_mods (key, priv->logbook);
 
   if (gtk_toggle_button_get_active ((GtkToggleButton*) priv->preferences->win_size))
   {
@@ -1267,6 +1497,7 @@ main_window_start (MainWindow* self)
   g_signal_connect_object (priv->med_process, "exec-emu-ended", (GCallback) main_window_process_exec_emu_ended, self, 0);
 
   g_object_set_data ((GObject*) self, "table", priv->med_process->table);
+  g_object_set_data ((GObject*) self, "setting-changed", main_window_setting_changed);
 
 
   priv->listjoy = med_list_joy_new ();
@@ -1297,6 +1528,11 @@ main_window_finalize (GObject* obj)
   MainWindowPrivate* priv = main_window_get_instance_private (self);
 
   g_slist_free_full (priv->recent_files, g_free);
+
+  if (priv->flush_source != 0)
+    g_source_remove (priv->flush_source);
+
+  g_hash_table_destroy (priv->temp_restore);
 
   g_object_unref (priv->med_process);
   g_object_unref (priv->listjoy);
@@ -1371,6 +1607,9 @@ main_window_init (MainWindow* self)
   priv->show_tooltips = TRUE;
   priv->treeisfocus = FALSE;
   priv->recent_files = NULL;
+  priv->running = FALSE;
+  priv->flush_source = 0;
+  priv->temp_restore = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
 
   gtk_widget_init_template (GTK_WIDGET (self));
 }

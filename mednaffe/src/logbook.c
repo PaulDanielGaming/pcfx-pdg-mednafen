@@ -102,6 +102,23 @@ logbook_get_last_line (Logbook* self)
 }
 
 
+gchar*
+logbook_get_emu_text (Logbook* self)
+{
+  g_return_val_if_fail (self != NULL, NULL);
+
+  LogbookPrivate* priv = logbook_get_instance_private (self);
+
+  GtkTextBuffer* buffer = gtk_text_view_get_buffer (priv->emu_log);
+  GtkTextIter start;
+  GtkTextIter end;
+
+  gtk_text_buffer_get_bounds (buffer, &start, &end);
+
+  return gtk_text_buffer_get_text (buffer, &start, &end, FALSE);
+}
+
+
 void
 logbook_delete_log (Logbook* self,
                     LogbookLogTab tab)
