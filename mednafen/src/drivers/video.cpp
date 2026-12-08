@@ -40,6 +40,7 @@
 #include "fps.h"
 #include "help.h"
 #include "video-state.h"
+#include "menu.h"
 
 #ifdef WANT_FANCY_SCALERS
 #include "scalebit.h"
@@ -509,6 +510,8 @@ static void SyncCleanup(void)
   HelpSurface = nullptr;
  }
 
+ Menu_MT_GLLost();
+
  if(ogl_blitter)
  {
   delete ogl_blitter;
@@ -538,6 +541,7 @@ void Video_Kill(void)
   SDL_ShowCursor(SDL_TRUE);
   SDL_SetWindowGrab(window, SDL_FALSE);
 
+  Menu_MT_Kill();
   SDL_DestroyWindow(window);
   window = nullptr;
  }
@@ -718,14 +722,21 @@ static bool GenerateFullscreenDestRect(void)
 
 static bool weset_glstvb = false; 
 
+bool Video_MenuAvailable(void)
+{
+ return vdriver == VDRIVER_OPENGL;
+}
+
 void Video_SetWMInputBehavior(const WMInputBehavior& beeeeees)
 {
  CurWMIB = beeeeees;
  //
  const bool fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
- const bool grab = CurWMIB.Grab;
- const bool relm = CurWMIB.MouseRel && !CurWMIB.MouseAbs && !CurWMIB.Cursor && (grab || fs);
- const bool curse = !relm && (CurWMIB.Cursor || video_settings.cursorvis == CURSORVIS_VISIBLE);
+ // The menu needs a free, visible pointer.
+ const bool menu = Menu_IsOpen();
+ const bool grab = CurWMIB.Grab && !menu;
+ const bool relm = CurWMIB.MouseRel && !CurWMIB.MouseAbs && !CurWMIB.Cursor && (grab || fs) && !menu;
+ const bool curse = !relm && (CurWMIB.Cursor || video_settings.cursorvis == CURSORVIS_VISIBLE || menu);
 
  //printf("Grab: %d, RelM: %d, Curse: %d\n", grab, relm, curse);
 
@@ -1953,6 +1964,7 @@ void BlitScreen(MDFN_Surface *msurface, const MDFN_Rect *DisplayRect, const int3
   SDL_UpdateWindowSurface(window);
  else
  {
+  Menu_MT_Draw(window, screen_w, screen_h);
   PumpWrap();
   SDL_GL_SwapWindow(window);
   // Don't insert any GL calls after SDL_GL_SwapWindow() here that could block until the swap completes.

@@ -23,6 +23,7 @@
 #include "input.h"
 #include "sound.h"
 #include "video.h"
+#include "menu.h"
 #include "Joystick.h"
 #include "mouse.h"
 #include "keyboard.h"
@@ -1188,6 +1189,8 @@ enum CommandKey
         CK_DEVICE_SELECT11,
         CK_DEVICE_SELECT12,
 
+	CK_TOGGLE_MENU,
+
 	_CK_COUNT
 };
 
@@ -1326,6 +1329,8 @@ static const COKE CKeys[_CK_COUNT]	=
         CKEYDEF( "device_select10", "Select virtual device on virtual input port 10", 0, MK_CK_CTRL_SHIFT(0) ),
         CKEYDEF( "device_select11", "Select virtual device on virtual input port 11", 0, MK_CK_CTRL_SHIFT(KP_1) ),
         CKEYDEF( "device_select12", "Select virtual device on virtual input port 12", 0, MK_CK_CTRL_SHIFT(KP_2) ),
+
+	CKEYDEF( "toggle_menu", "Open the built-in menu", CKEYDEF_BYPASSKEYZEROING, MK_CK(F4) ),
 };
 #undef CKEYDEF_BYPASSKEYZEROING
 #undef CKEYDEF_DANGEROUS
@@ -1728,6 +1733,14 @@ static void CheckCommandKeys(void)
   if(CK_Check(CK_EXIT))
   {
    SendCEvent(CEVT_WANT_EXIT, NULL, NULL);
+  }
+
+  if(CK_Check(CK_TOGGLE_MENU))
+  {
+   if(!Video_MenuAvailable())
+    MDFN_Notify(MDFN_NOTICE_STATUS, _("The menu needs the OpenGL video driver (video.driver opengl)."));
+   else if(!MDFNDnetplay && !Netplay_IsTextInput() && !CheatIF_Active() && !Debugger_IsActive())
+    Menu_GT_Open();
   }
 
   if(CK_Check(CK_TOGGLE_HELP))

@@ -44,6 +44,7 @@
 #include "input.h"
 #include "Joystick.h"
 #include "video.h"
+#include "menu.h"
 #include "opengl.h"
 #include "shader.h"
 #include "sound.h"
@@ -1619,6 +1620,9 @@ void PumpWrap(void)
 
  while(SDL_PollEvent(&event))
  {
+  if(Menu_MT_Event(&event))
+   continue;
+
   if(CheatIF_Active())
    CheatIF_MT_EventHook(&event);
 
@@ -1706,6 +1710,9 @@ void PumpWrap(void)
 	break;
   }
  }
+
+ if(Menu_MT_InputModeChanged())
+  NeededWMInputBehavior_Dirty = true;
 
  if(!CurGame)
   GameThread_HandleEvents();
@@ -2672,6 +2679,7 @@ static bool MDFND_Update(int WhichVideoBuffer, int16 *Buffer, int Count)
 
  GameThread_HandleEvents();
  Input_Update();
+ Menu_GT_Update();
 
  if(RemoteOn)
   CheckForSTDIOMessages();	// Note: This function may change settings, and disable sound.

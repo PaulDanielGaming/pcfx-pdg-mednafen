@@ -51,4 +51,6 @@ void Video_SetWMInputBehavior(const WMInputBehavior& beeeeees);
 void Video_PtoV(const int in_x, const int in_y, float* out_x, float* out_y);
 float Video_PtoV_J(const int32 inv, const bool axis, const bool scr_scale);
 
+bool Video_MenuAvailable(void);
+
 #endif
