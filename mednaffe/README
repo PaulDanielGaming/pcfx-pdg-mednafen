@@ -1,0 +1,30 @@
+## Mednaffe
+
+Mednaffe is a front-end (GUI) for mednafen emulator.
+
+Its main features are:
+
+ * It is written in C language.
+ * Available for Linux and Windows.
+ * The only dependency is GTK+3.
+ * GPLv3 licensed.
+
+
+## Building mednaffe on Linux
+
+To build mednaffe you need GTK+3 (3.16 or above) development libraries.
+
+* Run the "configure" script here, e.g.:
+
+  ``./configure``
+
+* Then build with:
+
+  ``make``
+
+* To install it then do:
+
+  ``make install``
+
+
+*Note: You do not need to install mednaffe, it can be run from /src folder.*

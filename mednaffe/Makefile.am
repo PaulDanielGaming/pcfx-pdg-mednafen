@@ -1,0 +1,3 @@
+SUBDIRS=src share
+
+doc_DATA = AUTHORS COPYING README ChangeLog
