@@ -1,6 +1,7 @@
-name: Build
+name: Build Mednaffe
 
-# Manual only: Actions -> Build -> Run workflow.
+# The PC-FX PDG Mednaffe front end in mednaffe/.
+# Manual only: Actions -> Build Mednaffe -> Run workflow.
 on: [workflow_dispatch]
 
 permissions:
@@ -15,18 +16,21 @@ jobs:
     container: fedora:44
     steps:
       - name: Install dependencies
-        run: dnf -y install autoconf automake make gcc pkgconf glib2-devel mingw64-gcc mingw64-binutils mingw64-pkg-config mingw64-gtk3 mingw64-adwaita-icon-theme mingw64-hicolor-icon-theme zip
+        run: dnf -y install autoconf automake make gcc pkgconf glib2-devel mingw64-gcc mingw64-binutils mingw64-pkg-config mingw64-gtk3 mingw64-adwaita-icon-theme mingw64-hicolor-icon-theme zip git
 
       - uses: actions/checkout@v4
 
       - name: Configure
+        working-directory: mednaffe
         # Regenerate the autotools files with the container's own versions
         run: autoreconf -fi && ./configure --host=x86_64-w64-mingw32
 
       - name: Build
+        working-directory: mednaffe
         run: make -j$(nproc)
 
       - name: Package
+        working-directory: mednaffe
         run: |
           set -e
           mkdir -p dist
@@ -72,7 +76,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Mednaffe (Windows)
-          path: dist/*
+          path: mednaffe/dist/*
           retention-days: 7
 
   # === Start the packaged build on Windows and take a screenshot ===

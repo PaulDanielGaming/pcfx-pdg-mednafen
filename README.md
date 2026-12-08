@@ -723,11 +723,12 @@ Recorded so nobody re-treads it.
 - `docs/RAINBOW_trailing_rescale_bug.txt` — the grey block bug written up for other developers
 - `docs/RAINBOW_probe_howto.txt` — reproduce the grey block finding from any build in ten minutes
 - `docs/QoQ_PATCH_TECHNICAL_RECORD.txt` — the game side: font offsets, text structure, the results-screen kanji
+- `mednaffe/README.md`, the PC-FX PDG Mednaffe front end in the `mednaffe` folder: pages for this build's settings, and settings written straight into `mednafen.cfg`. Actions > Build Mednaffe builds it for Windows
 
 ---
 
 ## Licence
 
-Mednafen is GPL-2, © Mednafen Team. RAVU (`shader_ravu.inc`, generated from `ravu-r2-rgb.hook` in bjin's [mpv-prescalers](https://github.com/bjin/mpv-prescalers)) is LGPL-3.0-or-later (text in `mednafen/src/drivers/LICENSE_RAVU_LGPL-3.0.txt`). The CRT presets in `shader_crt_data.inc` are generated from libretro/slang-shaders: crt-guest-advanced, -ntsc and -hd © guest(r), GPL-2.0-or-later; crt-easymode by EasyMode, GPL; crt-beans © 2024 Andrew Duffey, MIT (text in `mednafen/src/drivers/LICENSE_CRT_BEANS_MIT.txt`), with its blue-noise texture by Calinou, CC0. The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify.
+Mednafen is GPL-2, © Mednafen Team. RAVU (`shader_ravu.inc`, generated from `ravu-r2-rgb.hook` in bjin's [mpv-prescalers](https://github.com/bjin/mpv-prescalers)) is LGPL-3.0-or-later (text in `mednafen/src/drivers/LICENSE_RAVU_LGPL-3.0.txt`). The CRT presets in `shader_crt_data.inc` are generated from libretro/slang-shaders: crt-guest-advanced, -ntsc and -hd © guest(r), GPL-2.0-or-later; crt-easymode by EasyMode, GPL; crt-beans © 2024 Andrew Duffey, MIT (text in `mednafen/src/drivers/LICENSE_CRT_BEANS_MIT.txt`), with its blue-noise texture by Calinou, CC0. The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify. Mednaffe (`mednaffe/`) is © AmatCoder, GPL-3.0-or-later (`mednaffe/COPYING`), and the PDG changes to it are under the same licence.
 
 — Paul Daniel

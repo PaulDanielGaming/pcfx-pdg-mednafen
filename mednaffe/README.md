@@ -1,6 +1,6 @@
 # PC-FX PDG Mednaffe
 
-A fork of AmatCoder's [Mednaffe](https://github.com/AmatCoder/mednaffe) 0.9.3, the GTK 3 front end for Mednafen, made to go with [PC-FX PDG Mednafen](https://github.com/PaulDanielGaming/pcfx-pdg-mednafen). It adds pages for that build's settings and changes how Mednaffe saves settings, so that what the window shows is what Mednafen uses.
+A fork of AmatCoder's [Mednaffe](https://github.com/AmatCoder/mednaffe) 0.9.3, the GTK 3 front end for Mednafen, kept in the `mednaffe` folder of [PC-FX PDG Mednafen](https://github.com/PaulDanielGaming/pcfx-pdg-mednafen). It adds pages for that build's settings and changes how Mednaffe saves settings, so that what the window shows is what Mednafen uses.
 
 ## Added settings
 
@@ -25,7 +25,7 @@ Stock Mednaffe kept each change in its own mednaffe.conf and passed it to Mednaf
 
 ## Windows build
 
-Actions > Build > Run workflow produces the **Mednaffe (Windows)** artifact: `mednaffe.exe` with the GTK 3 DLLs, image loaders, schemas and icon themes it needs. Put the folder anywhere. If `mednafen.exe` is not in the same folder, Mednaffe asks for the folder that holds it on first start.
+In the PC-FX PDG Mednafen repository, Actions > Build Mednaffe > Run workflow produces the **Mednaffe (Windows)** artifact: `mednaffe.exe` with the GTK 3 DLLs, image loaders, schemas and icon themes it needs. Put the folder anywhere. If `mednafen.exe` is not in the same folder, Mednaffe asks for the folder that holds it on first start.
 
 ## Licence
 
