@@ -1221,6 +1221,26 @@ PC-FX PDG Mednafen : change log
     "next game"; settings an override file sets for the
     running game are marked "override".
 
+    Picking a shader in the menu also sets its calibrated
+    values: the CRT preset's params cleared, <system>.scanlines
+    0, <system>.special none, <system>.tblur 0, and for the
+    PC-FX pcfx.chroma_gain and pcfx.gamma at their defaults
+    (the colour the presets were fitted on, section 17).
+
+    Accuracy page: one switch for the CD drive settings. On:
+    every one at its default (calibrated). Off: stock
+    behaviour, cd_seek_model 0 with cd_seek_scale and
+    cd_seek_scale_back 0, cd_buffer_kb 64, cd_resume_level_kb
+    0, cd_resume_ms 0, cd_ahead_sectors 0, cd_sector_scale 1,
+    cd_reset_ms 0, cd_reset_unit_attention 0,
+    cd_spinup_ms_per_s 0. Shown part-set after a hand change.
+    Each other group: a button setting it to its defaults.
+
+    Menu size: the display's DPI over 96 (on Windows the
+    Settings > Display > Scale value; Mednafen is per-monitor
+    DPI-aware), capped so the menu fits the window. menu.scale
+    (new, 0 to 4, default 0) sets a fixed size.
+
     pcfx.chroma_gain and pcfx.gamma have a change notification
     (KING_ColourSettingChanged) that rebuilds the colour tables
     while a game runs.
@@ -1239,11 +1259,15 @@ PC-FX PDG Mednafen : change log
     the game runs; fullscreen on and off; the override marker
     with a pcfx.cfg override; the game list, recent list,
     folder browser, exit key, Close game and Quit; a game on
-    the command line still quits on the exit key. Replays of
+    the command line still quits on the exit key. Picking
+    crt_easymode over pcfx.scanlines 30, chroma gain 1.2 and a
+    BRIGHT_BOOST override left scanlines 0, chroma gain 0.93
+    and no override. CD switch off wrote the stock values, on
+    wrote the calibrated ones, a hand change showed it part-set. Replays of
     the input movies of section 16 with crt_easymode at
     810x580: Queen of Queens Disc A, Zenki FX, Far East of Eden
-    and Battle Heat play as before. Windows build compiles; not
-    run on Windows.
+    and Battle Heat play as before. Windows build with every
+    system compiles; not run on Windows.
 
 ================================================================
 SETTINGS REFERENCE

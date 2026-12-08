@@ -599,10 +599,12 @@ Settings are changed from inside Mednafen, during a game, with no editing of `me
 
 **In a game.** F4 (`command.toggle_menu`) opens the menu and pauses the game. Escape, F4 or Resume game closes it. With "Game keeps running" ticked, the game runs behind the menu without input, so colour changes show as they are made. The pages:
 
-- Picture: the shader, the options of the selected CRT preset beside the build's calibrated values (section 3), scaling and display.
+- Picture: the shader, the options of the selected CRT preset beside the build's calibrated values (section 3), scaling and display. Picking a shader sets up its calibrated values with it: the CRT preset's own parameters with no overrides, no Mednafen scanlines, special scaler or temporal blur on top, and the colour defaults the presets were fitted on (section 2).
 - Colour (PC-FX): `pcfx.chroma_gain` and `pcfx.gamma`, which now take effect while a game runs.
-- Accuracy (PC-FX): the hardware-measured settings of sections 6 to 10, in the groups Mednaffe uses.
+- Accuracy (PC-FX): the hardware-measured settings of sections 6 to 10, in the groups Mednaffe uses. One switch turns the CD seek latency and drive timing on with every CD drive setting at its calibrated value, or off with stock Mednafen's behaviour (no seek delay, 64 KB buffer, no read-ahead, no reset or spin-up delays). Each other group has a button that restores its calibrated values.
 - All settings: every setting of every system, by section, with a search box.
+
+The menu follows the display's scaling (on Windows, the Scale setting under Settings > Display), within the size of the window. `menu.scale` sets a size of its own (1 is 100%, 0 follows the display).
 
 Each change is applied by the emulation thread, video or sound is re-initialised when the setting needs it, and `mednafen.cfg` is saved at once. A setting read only when a game starts is marked "next game". A setting that an override file (`pcfx.cfg`, or the game's file in `pgconfig`) sets for the running game is marked "override". A change to it in the menu is used at once and saved to `mednafen.cfg`, and the override file applies again the next time that game starts.
 
@@ -610,7 +612,7 @@ Each change is applied by the emulation thread, video or sound is re-initialised
 
 The CRT parameters are listed under the names the presets use, without descriptions.
 
-Tested on Linux (Xvfb, Mesa llvmpipe): every page; each shader selected from the menu during a game; CRT parameter, colour and fullscreen changes; the override marker; the game list with the recent list, the folder browser, the exit key and Close game; a game on the command line. The input-movie replays of Queen of Queens Disc A, Zenki FX, Far East of Eden and Battle Heat play as before. The Windows build compiles; it has not been run on Windows.
+Tested on Linux (Xvfb, Mesa llvmpipe): every page; each shader selected from the menu during a game; the calibrated set applied on picking a shader over hand-set scanlines, colour and CRT parameters; the CD timing switch off, on and after a hand change; CRT parameter, colour and fullscreen changes; the override marker; the game list with the recent list, the folder browser, the exit key and Close game; a game on the command line. The input-movie replays of Queen of Queens Disc A, Zenki FX, Far East of Eden and Battle Heat play as before. The Windows build compiles with every system; it has not been run on Windows. The Windows package holds `mednafen.exe`, `SDL2.dll` (its only other DLL) and the licences.
 
 ---
 

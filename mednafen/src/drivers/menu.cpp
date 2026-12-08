@@ -241,13 +241,62 @@ static std::string FormatDouble(double v)
 }
 
 // Main thread: queue a change for the game thread.  Call with MenuLock held.
-static void SetValue(const MDFNCS& cs, const std::string& value)
+static void QueueValue(const MDFNCS& cs, const std::string& value)
 {
  if(value == CurValue(cs) && !cs.game_override)
   return;
 
  Pending[cs.desc.name] = value;
  Queue.push_back({ cs.desc.name, value });
+}
+
+static void QueueByName(const std::string& name, const std::string& value)
+{
+ if(const MDFNCS* cs = FindSetting(name.c_str()))
+  QueueValue(*cs, value);
+}
+
+static void QueueDefault(const std::string& name)
+{
+ if(const MDFNCS* cs = FindSetting(name.c_str()))
+  QueueValue(*cs, cs->desc.default_value ? cs->desc.default_value : "");
+}
+
+// A shader picked for a system brings the calibrated set with it: the CRT
+// preset's own calibrated parameters (no overrides), no Mednafen scanlines,
+// special scaler or temporal blur on top, and for the PC-FX the colour
+// defaults the presets were fitted on (change log sections 15 and 17).
+static void ShaderChosen(const std::string& sys, const std::string& shader)
+{
+ if(shader == "none")
+  return;
+
+ for(const char* p : CRT_PresetNames)
+  if(shader == p)
+   QueueByName(sys + ".shader." + p + ".params", "");
+
+ QueueByName(sys + ".scanlines", "0");
+ QueueByName(sys + ".special", "none");
+ QueueByName(sys + ".tblur", "0");
+
+ if(sys == "pcfx")
+ {
+  QueueDefault("pcfx.chroma_gain");
+  QueueDefault("pcfx.gamma");
+ }
+}
+
+static void SetValue(const MDFNCS& cs, const std::string& value)
+{
+ const bool was = (CurValue(cs) == value) && !cs.game_override;
+
+ QueueValue(cs, value);
+
+ // "<system>.shader", picked in the menu
+ const char* sfx = TemplateSuffix(cs);
+
+ if(!was && sfx && !strcmp(sfx, "shader"))
+  ShaderChosen(std::string(cs.desc.name, sfx - 1 - cs.desc.name), value);
 }
 
 //
@@ -279,7 +328,7 @@ static void ApplyQueue(bool game_running)
 
  bool need_video = false;
  bool need_sound = false;
- bool saved_any = false;
+ unsigned saved_count = 0;
  std::string result;
 
  for(auto const& c : todo)
@@ -297,7 +346,7 @@ static void ApplyQueue(bool game_running)
 
   if(ok)
   {
-   saved_any = true;
+   saved_count++;
    result = "Saved " + c.first + " = \"" + c.second + "\".";
 
    if(cs && IsVideoSetting(*cs))
@@ -316,8 +365,11 @@ static void ApplyQueue(bool game_running)
  if(need_sound && game_running)
   GT_ReinitSound();
 
- if(saved_any)
+ if(saved_count)
   MainSaveSettings();
+
+ if(saved_count > 1 && result.compare(0, 6, "Saved ") == 0)
+  result = "Saved " + std::to_string(saved_count) + " settings (last: " + result.substr(6, result.size() - 7) + ").";
 
  MThreading::Mutex_Lock(MenuLock);
  LastResult = result;
@@ -476,6 +528,7 @@ static std::vector<Page> AllPages;	// "All settings", built once
 
 static const char* const GeneralTitles[][2] =
 {
+ { "menu", "Menu" },
  { "video", "Video" },
  { "sound", "Sound" },
  { "input", "Input" },
@@ -590,7 +643,7 @@ static void BuildAllPages(void)
   }
 
  // A fixed order of sections, with button mappings last.
- static const char* const order[] = { "Video", "Sound", "Input", "Emulation", "Hotkeys", "On-screen display", "Frame rate display", "Files and folders", "CD images", "Network play", "QuickTime recording", "CPU affinity", "Debugger", "Other" };
+ static const char* const order[] = { "Menu", "Video", "Sound", "Input", "Emulation", "Hotkeys", "On-screen display", "Frame rate display", "Files and folders", "CD images", "Network play", "QuickTime recording", "CPU affinity", "Debugger", "Other" };
  auto rank = [](const Section& sec)
  {
   if(sec.closed)
@@ -1016,6 +1069,7 @@ static void PagePicture(const std::string& sys)
  const MDFNCS* shader = FindSetting((sys + ".shader").c_str());
 
  Heading("Shader");
+ Note("Picking a shader sets it up with its calibrated values: the preset's own parameters, no Mednafen scanlines, special scaler or temporal blur on top, and the colour defaults.  Nothing needs tuning.");
  if(BeginSettingsTable("shader"))
  {
   if(shader)
@@ -1133,13 +1187,99 @@ static const struct
 	{ "psg_gain_db", "PSG level against CD-DA and ADPCM (dB)" } } },
 };
 
+// CD drive settings with stock Mednafen's behaviour: no seek delay (model 0
+// with zero scales), the stock 64 KB buffer, no read-ahead, no restart, reset
+// or spin-up delays.  The defaults are the calibrated values.
+static const char* const CDStock[][2] =
+{
+ { "cd_seek_model", "0" },
+ { "cd_seek_scale", "0" },
+ { "cd_seek_floor_scale", "-1" },
+ { "cd_seek_scale_back", "0" },
+ { "cd_buffer_kb", "64" },
+ { "cd_resume_level_kb", "0" },
+ { "cd_resume_ms", "0" },
+ { "cd_ahead_sectors", "0" },
+ { "cd_sector_scale", "1" },
+ { "cd_reset_ms", "0" },
+ { "cd_reset_unit_attention", "0" },
+ { "cd_spinup_ms_per_s", "0" },
+};
+
+// 1 every CD drive setting at its calibrated default, 0 every one at stock, -1 mixed.
+static int CDTimingState(void)
+{
+ bool all_cal = true, all_stock = true;
+
+ for(auto const& g : AccuracyGroups)
+ {
+  if(strcmp(g.title, "CD Drive"))
+   continue;
+
+  for(auto const& it : g.items)
+  {
+   const MDFNCS* cs = FindSetting((std::string("pcfx.") + it.first).c_str());
+
+   if(!cs)
+    continue;
+
+   const std::string cur = CurValue(*cs);
+   const double v = strtod(cur.c_str(), nullptr);
+
+   if(fabs(v - strtod(cs->desc.default_value, nullptr)) > 1e-6)
+    all_cal = false;
+
+   for(auto const& st : CDStock)
+    if(!strcmp(st[0], it.first) && fabs(v - strtod(st[1], nullptr)) > 1e-6)
+     all_stock = false;
+  }
+ }
+
+ return all_cal ? 1 : (all_stock ? 0 : -1);
+}
+
 static void PageAccuracy(void)
 {
- Note("Timing and behaviour measured on a real PC-FX.  Most of these are read when a game starts, so a change is used the next time a game starts.  Hover over a setting for details and its default.");
+ Note("Timing and behaviour measured on a real PC-FX.  The defaults are the calibrated values.  Most of these are read when a game starts, so a change is used the next time a game starts.  Hover over a setting for details and its default.");
 
  for(auto const& g : AccuracyGroups)
  {
   Heading(g.title);
+
+  ImGui::PushID(g.title);
+  if(!strcmp(g.title, "CD Drive"))
+  {
+   const int state = CDTimingState();
+   bool on = (state == 1);
+
+   if(state < 0)
+    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, true);
+   if(ImGui::Checkbox("CD seek latency and drive timing, calibrated to a real PC-FX", &on))
+   {
+    if(on || state < 0)
+    {
+     for(auto const& it : g.items)
+      QueueDefault(std::string("pcfx.") + it.first);
+    }
+    else
+    {
+     for(auto const& st : CDStock)
+      QueueByName(std::string("pcfx.") + st[0], st[1]);
+    }
+   }
+   if(state < 0)
+    ImGui::PopItemFlag();
+   ImGui::SetItemTooltip("On: every CD drive setting at its calibrated value.\nOff: stock Mednafen (no seek delay, 64 KB buffer, no read-ahead, no reset or spin-up delays).\nA dash: some settings changed by hand; ticking restores the calibrated values.");
+  }
+  else
+  {
+   if(ImGui::SmallButton("Calibrated values"))
+    for(auto const& it : g.items)
+     QueueDefault(std::string("pcfx.") + it.first);
+   ImGui::SetItemTooltip("Set every setting in this group to its calibrated default.");
+  }
+  ImGui::PopID();
+
   if(BeginSettingsTable(g.title))
   {
    for(auto const& it : g.items)
@@ -1196,12 +1336,33 @@ enum { PAGE_PICTURE = 0, PAGE_COLOUR, PAGE_ACCURACY, PAGE_ALL_FIRST };
 
 static int CurPage = PAGE_PICTURE;
 
-static void MT_UpdateScale(int screen_w, int screen_h)
+// Menu size: menu.scale, or with menu.scale 0 the display's scaling (Windows:
+// Settings > Display > Scale, which SDL reports as the monitor's DPI over 96;
+// Mednafen is DPI-aware there).  Capped so the menu still fits the window.
+static void MT_UpdateScale(SDL_Window* window, int screen_w, int screen_h)
 {
- float scale = (float)std::min<int>(screen_w * 9 / 16, screen_h) / 720.0f;
+ float scale = 0;
 
- scale = std::max<float>(1.0f, std::min<float>(3.0f, scale));
- scale = floorf(scale * 4 + 0.5f) / 4;
+ if(MenuLock)
+ {
+  MThreading::Mutex_Lock(MenuLock);
+  scale = MDFN_GetSettingF("menu.scale");
+  MThreading::Mutex_Unlock(MenuLock);
+ }
+
+ if(scale <= 0)
+ {
+  float ddpi = 0, hdpi = 0, vdpi = 0;
+
+  scale = 1.0f;
+  if(!SDL_GetDisplayDPI(std::max<int>(0, SDL_GetWindowDisplayIndex(window)), &ddpi, &hdpi, &vdpi) && hdpi > 0)
+   scale = hdpi / 96.0f;
+ }
+
+ // The menu's layout needs about 960x600 at 100%.
+ scale = std::min<float>(scale, std::min<float>(screen_w / 960.0f, screen_h / 600.0f));
+ scale = std::max<float>(0.75f, std::min<float>(4.0f, scale));
+ scale = floorf(scale * 8 + 0.5f) / 8;
 
  if(scale != MT_Scale)
  {
@@ -1779,7 +1940,7 @@ void Menu_MT_Draw(SDL_Window* window, int screen_w, int screen_h)
   MT_GLReady = true;
  }
 
- MT_UpdateScale(screen_w, screen_h);
+ MT_UpdateScale(window, screen_w, screen_h);
 
  ImGui_ImplOpenGL2_NewFrame();
  ImGui_ImplSDL2_NewFrame();
