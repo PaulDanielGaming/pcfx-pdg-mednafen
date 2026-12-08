@@ -45,8 +45,7 @@ Dear ImGui 1.93.1 (built-in menu)
 
 GNU C++ standard library (linked into mednafen.exe)
   GPL version 3 with the GCC Runtime Library Exception.
-  Text: licenses\mingw64-gcc-c++ (the Fedora package's licence
-        files) and licenses\LICENSE_GPL-3.0.txt
+  Text: licenses\mingw64-gcc (COPYING3 and COPYING.RUNTIME)
 
 
 DLLs

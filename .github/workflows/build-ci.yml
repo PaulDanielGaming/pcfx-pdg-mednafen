@@ -19,7 +19,7 @@ jobs:
     steps:
       - name: Install dependencies
         run: sudo dnf -y install autoconf automake binutils cpp gcc make pkgconf pkgconf-m4 pkgconf-pkg-config zip unzip git mingw64-gcc mingw64-gcc-c++ mingw64-zlib mingw64-flac mingw64-SDL2 mingw64-win-iconv
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Configure
         run: CPPFLAGS="-DUNICODE=1 -D_UNICODE=1 -DPCEDEVEL_FLAC_DLL" LDFLAGS="-fstack-protector -static-libstdc++" mednafen/configure --host=x86_64-w64-mingw32 --enable-threads=win32 --disable-alsa --disable-jack
       - name: Build
@@ -36,10 +36,13 @@ jobs:
           cp mednafen/src/drivers/imgui/LICENSE.txt dist/licenses/LICENSE_DEAR_IMGUI_MIT.txt
 
           # Licence files of the Fedora package each DLL comes from, and of
-          # the GCC packages (libstdc++ is linked into mednafen.exe).  Files
-          # marked as licences first, then licence-like documentation files.
+          # mingw64-gcc (its licence files also cover libstdc++, which is
+          # linked into mednafen.exe).  Files marked as licences first, then
+          # licence-like documentation files.  mingw64-zlib and
+          # mingw64-win-iconv ship none, so their texts come from
+          # mednafen/licenses-windows.
           : > dist/licenses/DLL_PACKAGES.txt
-          pkgs="mingw64-gcc mingw64-gcc-c++ mingw64-cpp"
+          pkgs="mingw64-gcc"
           for f in dist/*.dll; do
             p=$(rpm -qf --qf '%{NAME}\n' "$SYSROOT/bin/$(basename "$f")" 2>/dev/null || echo "")
             echo "$(basename "$f")  ${p:-not from a package}" >> dist/licenses/DLL_PACKAGES.txt
@@ -51,6 +54,9 @@ jobs:
             { rpm -qL "$p"; rpm -qd "$p" | grep -iE 'copying|licen[cs]e|notice|readme\.runtime'; } 2>/dev/null | while read -r l; do
               if [ -f "$l" ]; then cp "$l" "dist/licenses/$p/"; fi
             done
+            if [ -z "$(ls -A "dist/licenses/$p")" ] && [ -d "mednafen/licenses-windows/$p" ]; then
+              cp mednafen/licenses-windows/$p/* "dist/licenses/$p/"
+            fi
             if [ -z "$(ls -A "dist/licenses/$p")" ]; then
               echo "::warning::No licence files found for $p"
               rmdir "dist/licenses/$p"
@@ -58,7 +64,7 @@ jobs:
           done
           find dist -type f | sort
       - name: Archive artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Mednafen (Windows)
           path: dist/*
