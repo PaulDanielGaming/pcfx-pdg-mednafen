@@ -639,7 +639,25 @@ ipxnotysharper - Sharper version of "ipxnoty".
 ipynotxsharper - Sharper version of "ipynotx".
 
 goat - Simple approximation of a color TV CRT look.
-Intended for fullscreen modes with a vertical resolution of around 1000 to 1500 pixels. Doesn't simulate halation and electron beam energy distribution nuances.</property>
+Intended for fullscreen modes with a vertical resolution of around 1000 to 1500 pixels. Doesn't simulate halation and electron beam energy distribution nuances.
+
+ravu - RAVU r2 edge-directed 2x upscale, then bicubic to the window.
+Smooths stair steps on diagonal and curved edges in video and still pictures without blurring them.  Needs framebuffer object support (OpenGL 3.0, GL_ARB_framebuffer_object or GL_EXT_framebuffer_object).  RAVU by bjin (mpv-prescalers), LGPL 3.0 or later.
+
+crt_guest_ntsc - CRT Guest Advanced NTSC, set up as S-Video.
+CRT scanlines, mask and glow with NTSC luma/chroma filtering; composite artifacting and fringing are off, as on an S-Video connection.  19 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.
+
+crt_guest - CRT Guest Advanced.
+CRT scanlines, mask and glow on an RGB signal.  12 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.
+
+crt_guest_hd - CRT Guest Advanced HD.
+The Guest Advanced variant tuned for higher-resolution sources.  12 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.
+
+crt_easymode - CRT Easymode.
+Flat CRT look with scanlines and a light mask in a single pass; the lightest of the CRT shaders.  Needs OpenGL 3.0.  By EasyMode, GPL.
+
+crt_beans - CRT Beans (RGB).
+Beam-profile CRT simulation with a visible mask; softer and darker than the others.  12 passes.  Needs OpenGL 3.0.  By Andrew Duffey, MIT licence.</property>
                         <property name="command">pce_fast.shader</property>
                         <property name="label">OpenGL shader</property>
                         <property name="label-width">30</property>
@@ -653,8 +671,15 @@ ipxnoty
 ipynotx
 ipxnotysharper
 ipynotxsharper
-goat</property>
+goat
+ravu
+crt_guest_ntsc
+crt_guest
+crt_guest_hd
+crt_easymode
+crt_beans</property>
                         <signal name="medcombo-changed" handler="enable_buddy_combo_opengl" object="frame_goat_pce" swapped="no"/>
+                        <signal name="medcombo-changed" handler="show_crt_options" object="pce_fast_crt_stack" swapped="no"/>
                         <child>
                           <placeholder/>
                         </child>
@@ -831,6 +856,273 @@ slenderman</property>
                         <property name="expand">False</property>
                         <property name="fill">True</property>
                         <property name="position">1</property>
+                      </packing>
+                    </child>
+                    <child>
+                      <object class="GtkFrame">
+                        <property name="visible">True</property>
+                        <property name="can-focus">False</property>
+                        <property name="margin-start">18</property>
+                        <property name="margin-end">18</property>
+                        <property name="label-xalign">0.5</property>
+                        <child>
+                          <object class="GtkStack" id="pce_fast_crt_stack">
+                            <property name="visible">True</property>
+                            <property name="can-focus">False</property>
+                            <property name="margin-start">18</property>
+                            <property name="margin-end">18</property>
+                            <property name="margin-top">12</property>
+                            <property name="margin-bottom">12</property>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="visible">True</property>
+                                <property name="can-focus">False</property>
+                                <property name="label" translatable="yes">Choose a CRT shader above to set its parameter overrides here.</property>
+                                <property name="wrap">True</property>
+                                <property name="max-width-chars">60</property>
+                                <property name="xalign">0.5</property>
+                              </object>
+                              <packing>
+                                <property name="name">none</property>
+                              </packing>
+                            </child>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="visible">True</property>
+                                <property name="can-focus">False</property>
+                                <property name="orientation">vertical</property>
+                                <property name="spacing">6</property>
+                                <child>
+                                  <object class="MedEntry">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="tooltip-text" translatable="yes">"name=value" pairs separated by spaces or commas, using the preset's own parameter names. Empty keeps the calibrated values: cust_artifacting=0.0 cust_fringing=0.0 brightboost=0.82 brightboost1=1.74 gamma_out=2.35 HSHARPNESS=1.11 S_SHARP=1.46. Unknown names are reported in the log and ignored.</property>
+                                    <property name="command">pce_fast.shader.crt_guest_ntsc.params</property>
+                                    <property name="label">CRT Guest Advanced NTSC overrides</property>
+                                    <property name="label-width">30</property>
+                                    <child>
+                                      <placeholder/>
+                                    </child>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">False</property>
+                                    <property name="fill">True</property>
+                                    <property name="position">0</property>
+                                  </packing>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="label" translatable="yes">Calibrated values in use when empty: cust_artifacting=0.0 cust_fringing=0.0 brightboost=0.82 brightboost1=1.74 gamma_out=2.35 HSHARPNESS=1.11 S_SHARP=1.46</property>
+                                    <property name="wrap">True</property>
+                                    <property name="max-width-chars">60</property>
+                                    <property name="xalign">0</property>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">False</property>
+                                    <property name="fill">True</property>
+                                    <property name="position">1</property>
+                                  </packing>
+                                </child>
+                              </object>
+                              <packing>
+                                <property name="name">crt_guest_ntsc</property>
+                              </packing>
+                            </child>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="visible">True</property>
+                                <property name="can-focus">False</property>
+                                <property name="orientation">vertical</property>
+                                <property name="spacing">6</property>
+                                <child>
+                                  <object class="MedEntry">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="tooltip-text" translatable="yes">"name=value" pairs separated by spaces or commas, using the preset's own parameter names. Empty keeps the calibrated values: brightboost=1.07 brightboost1=1.88 gamma_out=2.72. Unknown names are reported in the log and ignored.</property>
+                                    <property name="command">pce_fast.shader.crt_guest.params</property>
+                                    <property name="label">CRT Guest Advanced overrides</property>
+                                    <property name="label-width">30</property>
+                                    <child>
+                                      <placeholder/>
+                                    </child>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">False</property>
+                                    <property name="fill">True</property>
+                                    <property name="position">0</property>
+                                  </packing>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="label" translatable="yes">Calibrated values in use when empty: brightboost=1.07 brightboost1=1.88 gamma_out=2.72</property>
+                                    <property name="wrap">True</property>
+                                    <property name="max-width-chars">60</property>
+                                    <property name="xalign">0</property>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">False</property>
+                                    <property name="fill">True</property>
+                                    <property name="position">1</property>
+                                  </packing>
+                                </child>
+                              </object>
+                              <packing>
+                                <property name="name">crt_guest</property>
+                              </packing>
+                            </child>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="visible">True</property>
+                                <property name="can-focus">False</property>
+                                <property name="orientation">vertical</property>
+                                <property name="spacing">6</property>
+                                <child>
+                                  <object class="MedEntry">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="tooltip-text" translatable="yes">"name=value" pairs separated by spaces or commas, using the preset's own parameter names. Empty keeps the calibrated values: brightboost=0.84 brightboost1=1.57 gamma_out=2.10. Unknown names are reported in the log and ignored.</property>
+                                    <property name="command">pce_fast.shader.crt_guest_hd.params</property>
+                                    <property name="label">CRT Guest Advanced HD overrides</property>
+                                    <property name="label-width">30</property>
+                                    <child>
+                                      <placeholder/>
+                                    </child>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">False</property>
+                                    <property name="fill">True</property>
+                                    <property name="position">0</property>
+                                  </packing>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="label" translatable="yes">Calibrated values in use when empty: brightboost=0.84 brightboost1=1.57 gamma_out=2.10</property>
+                                    <property name="wrap">True</property>
+                                    <property name="max-width-chars">60</property>
+                                    <property name="xalign">0</property>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">False</property>
+                                    <property name="fill">True</property>
+                                    <property name="position">1</property>
+                                  </packing>
+                                </child>
+                              </object>
+                              <packing>
+                                <property name="name">crt_guest_hd</property>
+                              </packing>
+                            </child>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="visible">True</property>
+                                <property name="can-focus">False</property>
+                                <property name="orientation">vertical</property>
+                                <property name="spacing">6</property>
+                                <child>
+                                  <object class="MedEntry">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="tooltip-text" translatable="yes">"name=value" pairs separated by spaces or commas, using the preset's own parameter names. Empty keeps the calibrated values: BRIGHT_BOOST=1.29 GAMMA_OUTPUT=2.01. Unknown names are reported in the log and ignored.</property>
+                                    <property name="command">pce_fast.shader.crt_easymode.params</property>
+                                    <property name="label">CRT Easymode overrides</property>
+                                    <property name="label-width">30</property>
+                                    <child>
+                                      <placeholder/>
+                                    </child>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">False</property>
+                                    <property name="fill">True</property>
+                                    <property name="position">0</property>
+                                  </packing>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="label" translatable="yes">Calibrated values in use when empty: BRIGHT_BOOST=1.29 GAMMA_OUTPUT=2.01</property>
+                                    <property name="wrap">True</property>
+                                    <property name="max-width-chars">60</property>
+                                    <property name="xalign">0</property>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">False</property>
+                                    <property name="fill">True</property>
+                                    <property name="position">1</property>
+                                  </packing>
+                                </child>
+                              </object>
+                              <packing>
+                                <property name="name">crt_easymode</property>
+                              </packing>
+                            </child>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="visible">True</property>
+                                <property name="can-focus">False</property>
+                                <property name="orientation">vertical</property>
+                                <property name="spacing">6</property>
+                                <child>
+                                  <object class="MedEntry">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="tooltip-text" translatable="yes">"name=value" pairs separated by spaces or commas, using the preset's own parameter names. Empty keeps the calibrated values: MaxSpotSize=1.0. Unknown names are reported in the log and ignored.</property>
+                                    <property name="command">pce_fast.shader.crt_beans.params</property>
+                                    <property name="label">CRT Beans overrides</property>
+                                    <property name="label-width">30</property>
+                                    <child>
+                                      <placeholder/>
+                                    </child>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">False</property>
+                                    <property name="fill">True</property>
+                                    <property name="position">0</property>
+                                  </packing>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel">
+                                    <property name="visible">True</property>
+                                    <property name="can-focus">False</property>
+                                    <property name="label" translatable="yes">Calibrated values in use when empty: MaxSpotSize=1.0</property>
+                                    <property name="wrap">True</property>
+                                    <property name="max-width-chars">60</property>
+                                    <property name="xalign">0</property>
+                                  </object>
+                                  <packing>
+                                    <property name="expand">False</property>
+                                    <property name="fill">True</property>
+                                    <property name="position">1</property>
+                                  </packing>
+                                </child>
+                              </object>
+                              <packing>
+                                <property name="name">crt_beans</property>
+                              </packing>
+                            </child>
+                          </object>
+                        </child>
+                        <child type="label">
+                          <object class="GtkLabel">
+                            <property name="visible">True</property>
+                            <property name="can-focus">False</property>
+                            <property name="label" translatable="yes">CRT Options</property>
+                            <attributes>
+                              <attribute name="weight" value="bold"/>
+                            </attributes>
+                          </object>
+                        </child>
+                      </object>
+                      <packing>
+                        <property name="expand">False</property>
+                        <property name="fill">True</property>
+                        <property name="position">2</property>
                       </packing>
                     </child>
                   </object>

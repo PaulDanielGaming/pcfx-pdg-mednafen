@@ -107,6 +107,19 @@ enable_buddy_combo_opengl (GtkComboBox *combo,
 
 G_MODULE_EXPORT
 void
+show_crt_options (GtkComboBox *combo,
+                  const gchar* value,
+                  GtkStack *stack)
+{
+  if ((value != NULL) && (gtk_stack_get_child_by_name (stack, value) != NULL))
+    gtk_stack_set_visible_child_name (stack, value);
+  else
+    gtk_stack_set_visible_child_name (stack, "none");
+}
+
+
+G_MODULE_EXPORT
+void
 enable_ports_combo (GtkComboBox *combo,
                     const gchar* value,
                     GtkStack *stack)
