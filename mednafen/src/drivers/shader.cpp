@@ -117,6 +117,22 @@ static std::string MakeProgIpolate(unsigned ipolate_axis)	// X & 1, Y & 2, sharp
 #include <zlib.h>
 #include "shader_crt.inc"
 
+// Parameter tables of the CRT presets, for the built-in menu.  "which" indexes CRT_PresetNames.
+unsigned CRT_PresetParamCount(unsigned which)
+{
+ return (which < sizeof(CRT_Presets) / sizeof(CRT_Presets[0])) ? CRT_Presets[which].param_count : 0;
+}
+
+const char* CRT_PresetParamName(unsigned which, unsigned index)
+{
+ return CRT_Presets[which].params[index].name;
+}
+
+float CRT_PresetParamDefault(unsigned which, unsigned index)
+{
+ return CRT_Presets[which].params[index].value;
+}
+
 // Pass 4: interleaves the source with the three in-between results into the 2x picture.
 // Texel (2i, 2j) is the source pixel, (2i+1, 2j) the value half a pixel to its right,
 // (2i, 2j+1) half a pixel below and (2i+1, 2j+1) half a pixel diagonally.  As in the mpv

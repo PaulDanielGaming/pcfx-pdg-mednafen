@@ -55,6 +55,11 @@ struct ShaderParams
 // Setting-name stems of the CRT presets, in ShaderType order from SHADER_CRT_GUEST_NTSC.
 static const char* const CRT_PresetNames[] = { "crt_guest_ntsc", "crt_guest", "crt_guest_hd", "crt_easymode", "crt_beans" };
 
+// Each preset's parameters with the build's calibrated defaults (built-in menu).
+unsigned CRT_PresetParamCount(unsigned which);
+const char* CRT_PresetParamName(unsigned which, unsigned index);
+float CRT_PresetParamDefault(unsigned which, unsigned index);
+
 class OpenGL_Blitter;
 class CRT_Chain;
 class OpenGL_Blitter_Shader

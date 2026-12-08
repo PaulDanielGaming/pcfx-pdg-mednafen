@@ -32,6 +32,7 @@ namespace MDFN_IEN_PCFX
 
 void KING_StartFrame(VDC **, EmulateSpecStruct *espec);
 void KING_SetPixelFormat(const MDFN_PixelFormat &format);
+void KING_ColourSettingChanged(const char* name);
 uint16 FXVCE_Read16(uint32 A);
 void FXVCE_Write16(uint32 A, uint16 V);
 

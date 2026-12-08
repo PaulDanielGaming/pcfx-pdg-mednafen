@@ -1963,6 +1963,13 @@ static void SaveSettings(void)
  MDFNI_SaveSettings(npath.c_str());
 }
 
+// The built-in menu saves after every change, so nothing is lost if Mednafen
+// is closed abnormally.
+void MainSaveSettings(void)
+{
+ SaveSettings();
+}
+
 #ifdef WIN32
 static bool MSW_GetArgcArgv(int *argc, char ***argv)
 {

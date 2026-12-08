@@ -2667,7 +2667,7 @@ static void DrawBG(uint32 *target, int n, bool sub)
 static int16 UVLUT[65536][3];
 static uint8 RGBDeflower[1152]; // 0 is at 384
 
-static void RebuildUVLUT(const MDFN_PixelFormat &format)
+static void RebuildUVLUT(void)
 {
  for(int ur = 0; ur < 256; ur++)
  {
@@ -3441,7 +3441,16 @@ void KING_SetPixelFormat(const MDFN_PixelFormat &format)
  rs = format.Rshift;
  gs = format.Gshift;
  bs = format.Bshift;
- RebuildUVLUT(format);
+ RebuildUVLUT();
+}
+
+// pcfx.chroma_gain and pcfx.gamma changed while a game runs (the built-in
+// menu): rebuild the colour tables so the next frame uses the new values.
+void KING_ColourSettingChanged(const char* name)
+{
+ PCFX_ChromaGain = MDFN_GetSettingF("pcfx.chroma_gain");
+ PCFX_RebuildGammaLUT(MDFN_GetSettingF("pcfx.gamma"));
+ RebuildUVLUT();
 }
 
 void KING_SetLayerEnableMask(uint64 mask)
