@@ -139,9 +139,23 @@ static const MDFNSetting_EnumList FPSPos_List[] =
  { NULL, 0 },
 };
 
+static const MDFNSetting_EnumList MenuTheme_List[] =
+{
+ { "dark", 0, gettext_noop("Dark.") },
+ { "light", 1, gettext_noop("Light.") },
+ { "classic", 2, gettext_noop("Classic (Dear ImGui's blue).") },
+
+ { NULL, 0 },
+};
+
 static const MDFNSetting DriverSettings[] =
 {
   { "menu.scale", MDFNSF_NOFLAGS, gettext_noop("Size of the built-in menu."), gettext_noop("0 follows the display's scaling (on Windows, the Scale setting under Settings > Display). 1 is 100%, 1.5 is 150% and so on."), MDFNST_FLOAT, "0", "0", "4" },
+  { "menu.systems", MDFNSF_NOFLAGS, gettext_noop("Systems listed under All settings in the built-in menu."), gettext_noop("Short names separated by spaces, as \"pce pcfx\".  Empty lists every system.  Set from the menu's Choose systems page."), MDFNST_STRING, "" },
+  { "menu.theme", MDFNSF_NOFLAGS, gettext_noop("Colours of the built-in menu."), NULL, MDFNST_ENUM, "dark", NULL, NULL, NULL, NULL, MenuTheme_List },
+  { "menu.tooltips", MDFNSF_NOFLAGS, gettext_noop("Show explanations when the pointer rests on a part of the menu."), NULL, MDFNST_BOOL, "1" },
+  { "menu.list_font_scale", MDFNSF_NOFLAGS, gettext_noop("Size of the text in the game lists."), gettext_noop("1 is the menu's own size, 1.5 is half as large again, and so on."), MDFNST_FLOAT, "1", "0.5", "3" },
+  { "menu.gamepad", MDFNSF_REQUIRES_RESTART, gettext_noop("Use a gamepad to move through the menu and the game list."), gettext_noop("D-pad moves, A chooses or starts a game, B goes back.  Mednafen's own button mappings are separate."), MDFNST_BOOL, "1" },
   { "menu.scanline_level", MDFNSF_NOFLAGS, gettext_noop("Strength of Mednafen's own scanlines when the menu's Scanlines switch turns them on."), gettext_noop("In %, as <system>.scanlines.  Used with shaders that draw no scanlines of their own.  Turning the switch off remembers the strength in use."), MDFNST_UINT, "30", "1", "100" },
 
   { "input.joystick.global_focus", MDFNSF_NOFLAGS, gettext_noop("Update physical joystick(s) internal state in Mednafen even when Mednafen lacks OS focus."), NULL, MDFNST_BOOL, "1" },
@@ -430,7 +444,12 @@ void Mednafen::MDFND_OutputNotice(MDFN_NoticeType t, const char* s) noexcept
  bool did_message_box = false;
 
  if(t != MDFN_NOTICE_STATUS)
+ {
   Menu_NoteNotice(t == MDFN_NOTICE_ERROR, s);
+  Menu_Log((t == MDFN_NOTICE_ERROR) ? "Error: " : "Warning: ");
+  Menu_Log(s);
+  Menu_Log("\n");
+ }
 
  if(RemoteOn)
  {
@@ -484,6 +503,8 @@ void Mednafen::MDFND_OutputNotice(MDFN_NoticeType t, const char* s) noexcept
 
 void Mednafen::MDFND_OutputInfo(const char *s) noexcept
 {
+ Menu_Log(s);
+
  if(RemoteOn)
   Remote_SendInfoMessage(s);
  else

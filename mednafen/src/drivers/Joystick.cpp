@@ -762,4 +762,17 @@ bool GetUniqueIDByIndex(unsigned index, std::array<uint8, 16>* unique_id)
  return true;
 }
 
+unsigned GetCount(void)
+{
+ return JoystickCache.size();
+}
+
+std::string GetName(unsigned index)
+{
+ if(index >= JoystickCache.size())
+  return std::string();
+
+ return JoystickCache[index].joystick->Name();
+}
+
 }

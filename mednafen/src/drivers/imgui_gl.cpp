@@ -100,6 +100,32 @@ void MenuGL_Clear(int w, int h)
  pm_glClear(GL_COLOR_BUFFER_BIT);
 }
 
+unsigned MenuGL_CreateTexture(int w, int h, const void* rgba)
+{
+ GLuint tex = 0;
+ GLint prev = 0;
+
+ pm_glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+ pm_glGenTextures(1, &tex);
+ pm_glBindTexture(GL_TEXTURE_2D, tex);
+ pm_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+ pm_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+ pm_glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+ pm_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+ pm_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+ pm_glBindTexture(GL_TEXTURE_2D, prev);
+
+ return tex;
+}
+
+void MenuGL_DeleteTexture(unsigned tex)
+{
+ GLuint t = tex;
+
+ if(t)
+  pm_glDeleteTextures(1, &t);
+}
+
 static GLint saved_program, saved_active_tex, saved_array_buf, saved_elem_buf;
 
 void MenuGL_SaveState(void)

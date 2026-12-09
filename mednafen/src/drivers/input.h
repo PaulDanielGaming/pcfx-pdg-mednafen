@@ -33,6 +33,17 @@ void Input_GameClosed(void) MDFN_COLD;
 
 void Input_Update(bool VirtualDevicesOnly = false, bool UpdateRapidFire = true);
 
+// Built-in menu: set a mapping by pressing a key or joystick control.  Start,
+// Cancel and Take are called from the main thread; the capture itself runs where
+// input is polled (the game thread's Input_Update with a game running, and
+// Input_MenuCaptureLauncherStep from the main thread in the game list).
+void Input_MenuCaptureStart(bool command_key);
+void Input_MenuCaptureCancel(void);
+bool Input_MenuCaptureActive(void);
+bool Input_MenuCaptureTake(std::string* mapping);
+void Input_MenuCaptureLauncherStep(void);
+void Input_ReloadMappings(void);	// game thread: mappings changed in the menu
+
 void Input_MakeSettings(void);
 
 void Input_NetplayLPMChanged(void);

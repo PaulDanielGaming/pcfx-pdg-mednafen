@@ -21,6 +21,7 @@ bool Menu_IsOpen(void);
 // Error and warning text, so the launcher can show why a game did not start.
 // Safe from either thread.
 void Menu_NoteNotice(bool error, const char* text);
+void Menu_Log(const char* text);	// any thread: a line for the Log page
 
 //
 // Launcher, shown when Mednafen starts without a game (main thread).

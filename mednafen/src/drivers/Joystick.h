@@ -79,6 +79,10 @@ namespace JoystickManager
  unsigned GetIndexByUniqueID(const std::array<uint8, 16>& unique_id, const bool is09xid);
  bool GetUniqueIDByIndex(unsigned index, std::array<uint8, 16>* unique_id);
 
+ // Built-in menu: the joysticks found, in Mednafen's order.
+ unsigned GetCount(void);
+ std::string GetName(unsigned index);
+
  std::string BNToString(const uint32 bn);
  bool StringToBN(const char* s, uint16* bn);
 

@@ -608,13 +608,29 @@ The pages:
 - Picture: the shader, the options of the selected CRT preset beside the build's calibrated values (section 3), scaling and display. The CRT options start with the main controls of that preset: Scanlines and Mask on or off, with mask strength, sharpness, brightness and the like as sliders. Every parameter of the preset follows, under the shader author's own name and range, grouped as the shader groups them. A changed value shows in blue, and clicking its calibrated value puts it back. When Mednafen's own scanlines are on as well, the page says so and offers to turn them off. Picking a shader sets up its calibrated values with it: the CRT preset's own parameters with no overrides, no Mednafen scanlines, special scaler or temporal blur on top, and the colour defaults the presets were fitted on (section 2).
 - Colour (PC-FX): `pcfx.chroma_gain` and `pcfx.gamma`, which now take effect while a game runs.
 - Accuracy (PC-FX): the hardware-measured settings of sections 6 to 10, in five groups (CD drive, V810 CPU, memory and K-BUS, video chips, sound). One switch turns the CD seek latency and drive timing on with every CD drive setting at its calibrated value, or off with stock Mednafen's behaviour (no seek delay, 64 KB buffer, no read-ahead, no reset or spin-up delays). Each other group has a button that restores its calibrated values.
-- All settings: every setting of every system, by section, with a search box.
+- Controllers: the joysticks and gamepads Mednafen found, numbered as the button mappings show them ("Pad 1"), with the ID each mapping names.
+- BIOS check: each BIOS file of the systems in the build, whether it is found and whether it is the known good dump (SHA-256: PC-FX, PC Engine CD, Saturn, PlayStation and Lynx, as Mednaffe's BIOS check), with the full path looked at.
+- Log: Mednafen's messages since it started, as written to the console, with Copy all and Clear.
+- Menu preferences: menu size (`menu.scale`), colours (`menu.theme`: dark, light or classic), explanations when the pointer rests on something (`menu.tooltips`), text size in the game lists (`menu.list_font_scale`) and gamepad control of the menu and game list (`menu.gamepad`, read at start-up: D-pad moves, A chooses or starts a game, B goes back).
+- All settings: every setting of every system, by section, with a search box. Choose systems, at the top of the list, has a tick box for each system; with any ticked, the list shows only those (`menu.systems`, short names separated by spaces, as `pce pcfx`; empty lists every system). An unticked system is only left out of the list: its games still load, and the system of the game running is always listed. Mednafen's two PC Engine systems are listed as PC Engine (pce) and PC Engine (pce_fast).
+
+**Button mappings and hotkeys** show in words ("Keypad 3", "Pad 1 button 2", "Shift+F7", "K or J"). Clicking one and pressing a key or pad control sets it; + adds another that also works; x clears it; Escape cancels. A hotkey keeps Ctrl, Alt or Shift held with its key. Changes take effect at once, during play too; a key still held when it is set does nothing until pressed again.
+
+**Folders, files and colours.** A path setting has a Browse button: the filesys.path_* settings take a folder, the others (BIOS files and the like) a file, kept as a bare file name when it is in the firmware folder. A colour setting (fps.textcolor, vb.default_color, *.gun_chairs and the like) has a colour picker.
 
 The menu follows the display's scaling (on Windows, the Scale setting under Settings > Display), within the size of the window. `menu.scale` sets a size of its own (1 is 100%, 0 follows the display).
 
 Each change is applied by the emulation thread, video or sound is re-initialised when the setting needs it, and `mednafen.cfg` is saved at once. A setting read only when a game starts is marked "next game". A setting that an override file (`pcfx.cfg`, or the game's file in `pgconfig`) sets for the running game is marked "override". A change to it in the menu is used at once and saved to `mednafen.cfg`, and the override file applies again the next time that game starts.
 
-**Game list.** Started without a game, Mednafen opens a game list with the recent games (up to 20), a folder browser that shows folders and the file types the build loads, and the settings pages on a second tab. A double-click or Enter starts a game. After a game started from the list, the exit key and Close game in the menu go back to the list. Started with a game on the command line, Mednafen behaves as before. The last folder and the recent games are kept in `pdg_launcher.txt` in the Mednafen folder.
+**Game list.** Started without a game, Mednafen opens a game list with the recent games (up to 20) and two tabs: Browse, a folder browser that shows folders and the file types the build loads, and Game folders. The settings pages are on a second tab at the top. A double-click, Enter or a gamepad's A starts a game. After a game started from the list, the exit key and Close game in the menu go back to the list. Started with a game on the command line, Mednafen behaves as before.
+
+Game folders lists the games of one chosen folder at a time, with a search box, the number of games in the list, the game selected and a Start game button. Manage folders sets each folder's options, as Mednaffe's Manage Folders: Recursive (the folders inside it too), Hide extensions, Filters (file names to list, separated by spaces, as `*.cue *.zip`; empty lists every file a system takes) and two snapshot folders. With Show screenshots ticked, the selected game's `<game file name>.png` or `.jpg` from snapshot folders A and B shows beside the list.
+
+Additional options, below the lists, are settings for each game started while the box is ticked, written as on Mednafen's command line (`-pcfx.slend 239 -video.fs 1`). They act like a per-game override file: used only for those games, applied after the override files, never saved.
+
+The last folder, the recent games, the game folders, the tab shown, the screenshots switch and the additional options are kept in `pdg_launcher.txt` in the Mednafen folder.
+
+Three Mednaffe functions have no place in a menu inside Mednafen: saving Mednaffe's window size and position (Mednafen keeps its own), what Mednaffe did with its window when a game started, and its Open file dialogue (the browser and recent games do that).
 
 Tested on Linux (Xvfb, Mesa llvmpipe): every page; the Scanlines switch and Shift+F4 with no shader, Easymode, Guest, Guest NTSC, Goat and Beans (settings written and the picture checked); the CRT main controls of Easymode, Guest, Guest HD and Beans (scanlines and mask off and on again, sliders, step buttons, putting back a calibrated value, turning off Mednafen's scanlines from the warning); each shader selected from the menu during a game; the calibrated set applied on picking a shader over hand-set scanlines, colour and CRT parameters; the CD timing switch off, on and after a hand change; CRT parameter, colour and fullscreen changes; the override marker; the game list with the recent list, the folder browser, the exit key and Close game; a game on the command line. The input-movie replays of Queen of Queens Disc A, Zenki FX, Far East of Eden and Battle Heat play as before. The Windows build compiles with every system; it has not been run on Windows. The Windows package holds `mednafen.exe`, `SDL2.dll` (its only other DLL) and the licences.
 
@@ -770,10 +786,20 @@ mednafen/src/drivers/video.cpp        "ravu" and CRT preset shader choices, CRT 
                                       menu drawing and the game list's window (section 12)
 mednafen/src/drivers/menu.cpp, menu.h built-in menu and game list (section 12)
 mednafen/src/drivers/imgui_gl.cpp, imgui_gl.h
-                                      Dear ImGui's OpenGL 2 renderer on run-time GL functions
+                                      Dear ImGui's OpenGL 2 renderer on run-time GL functions;
+                                      snapshot textures
 mednafen/src/drivers/imgui/           Dear ImGui 1.93.1, unmodified (core, SDL2 and OpenGL 2 backends)
-mednafen/src/drivers/main.cpp, main.h game list loop, settings saved after each menu change
-mednafen/src/drivers/input.cpp        command.toggle_menu (F4)
+mednafen/src/drivers/stb/             stb_image 2.30, unmodified, and its licence (game list snapshots)
+mednafen/src/drivers/main.cpp, main.h game list loop, settings saved after each menu change,
+                                      Mednafen's messages kept for the Log page, menu.* settings
+mednafen/src/drivers/input.cpp, input.h
+                                      command.toggle_menu (F4); a mapping set by a press
+                                      (Input_MenuCapture*); mappings reloaded during play
+mednafen/src/drivers/Joystick.cpp, Joystick.h
+                                      the pads found, for the Controllers page
+mednafen/src/mednafen.cpp, mednafen-driver.h, settings.cpp, settings.h
+                                      additional options as per-game overrides
+                                      (MDFNI_SetLaunchOverrides, SettingsManager::SetOverride)
 mednafen/src/drivers/Makefile.am, Makefile.in
                                       menu and Dear ImGui sources
 tools/genravu.py                      generates shader_ravu.inc from the mpv shader
@@ -826,7 +852,7 @@ Recorded so nobody re-treads it.
 
 ## Licence
 
-Mednafen is GPL-2, © Mednafen Team. RAVU (`shader_ravu.inc`, generated from `ravu-r2-rgb.hook` in bjin's [mpv-prescalers](https://github.com/bjin/mpv-prescalers)) is LGPL-3.0-or-later (text in `mednafen/src/drivers/LICENSE_RAVU_LGPL-3.0.txt`). The CRT presets in `shader_crt_data.inc` are generated from libretro/slang-shaders: crt-guest-advanced, -ntsc and -hd © guest(r), GPL-2.0-or-later; crt-easymode by EasyMode, GPL; crt-beans © 2024 Andrew Duffey, MIT (text in `mednafen/src/drivers/LICENSE_CRT_BEANS_MIT.txt`), with its blue-noise texture by Calinou, CC0. The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify. Dear ImGui (`mednafen/src/drivers/imgui`) is © 2014-2026 Omar Cornut, MIT (text in `mednafen/src/drivers/imgui/LICENSE.txt`). The GPL version 3 text that LGPL version 3 incorporates and the CC0 1.0 text are in `mednafen/src/drivers/LICENSE_GPL-3.0.txt` and `LICENSE_CC0-1.0.txt`.
+Mednafen is GPL-2, © Mednafen Team. RAVU (`shader_ravu.inc`, generated from `ravu-r2-rgb.hook` in bjin's [mpv-prescalers](https://github.com/bjin/mpv-prescalers)) is LGPL-3.0-or-later (text in `mednafen/src/drivers/LICENSE_RAVU_LGPL-3.0.txt`). The CRT presets in `shader_crt_data.inc` are generated from libretro/slang-shaders: crt-guest-advanced, -ntsc and -hd © guest(r), GPL-2.0-or-later; crt-easymode by EasyMode, GPL; crt-beans © 2024 Andrew Duffey, MIT (text in `mednafen/src/drivers/LICENSE_CRT_BEANS_MIT.txt`), with its blue-noise texture by Calinou, CC0. The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify. Dear ImGui (`mednafen/src/drivers/imgui`) is © 2014-2026 Omar Cornut, MIT (text in `mednafen/src/drivers/imgui/LICENSE.txt`). stb_image 2.30 (`mednafen/src/drivers/stb`), used for the game list snapshots, is © 2017 Sean Barrett, MIT or public domain (text in `mednafen/src/drivers/stb/LICENSE.txt`). The GPL version 3 text that LGPL version 3 incorporates and the CC0 1.0 text are in `mednafen/src/drivers/LICENSE_GPL-3.0.txt` and `LICENSE_CC0-1.0.txt`.
 
 The Windows build from Actions > Build carries `COPYING`, `NOTICES_WINDOWS.txt` (each component, its licence and where its text is) and a `licenses` folder with the licence texts above, the licence files of the Fedora package each DLL comes from (for zlib and win-iconv, whose packages ship none, the texts in `mednafen/licenses-windows`), and `DLL_PACKAGES.txt`, which names that package for each DLL.
 

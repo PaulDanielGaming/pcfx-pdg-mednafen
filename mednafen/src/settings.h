@@ -57,6 +57,7 @@ class SettingsManager
  std::vector<int64> GetMultiI(const char *name);
 
  bool Set(const char *name, const char *value, bool NetplayOverride = false);
+ bool SetOverride(const char *name, const char *value);	// as a per-game override file's line: cleared when the game closes, never saved
  bool SetB(const char *name, bool value);
  bool SetUI(const char *name, uint64 value);
  bool SetI(const char *name, int64 value);

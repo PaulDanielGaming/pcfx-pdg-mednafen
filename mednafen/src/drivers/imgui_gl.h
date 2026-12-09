@@ -13,4 +13,8 @@ void MenuGL_RestoreState(void);
 // Launcher: clear the whole window (call after MenuGL_Load()).
 void MenuGL_Clear(int w, int h);
 
+// Game list snapshots: an RGBA image as a texture for ImGui::Image, and its removal.
+unsigned MenuGL_CreateTexture(int w, int h, const void* rgba);
+void MenuGL_DeleteTexture(unsigned tex);
+
 #endif

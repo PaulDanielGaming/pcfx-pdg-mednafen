@@ -30,6 +30,8 @@
 
 #include "main.h"
 #include "menu.h"
+#include "input.h"
+#include "Joystick.h"
 #include "imgui_gl.h"
 #include "opengl.h"
 #include "shader.h"
@@ -41,6 +43,14 @@
 #include <mednafen/FileStream.h>
 #include <mednafen/NativeVFS.h>
 #include <mednafen/general.h>
+#include <mednafen/hash/sha256.h>
+
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_NO_STDIO
+#include "stb/stb_image.h"
 
 #ifdef WIN32
  #include <windows.h>
@@ -89,6 +99,30 @@ void Menu_Init(void)
 {
  if(!MenuLock)
   MenuLock = MThreading::Mutex_Create();
+}
+
+//
+// Log: Mednafen's messages, as written to stdout, for the menu's Log page.
+// Called from any thread, and before Menu_Init for the first start-up lines.
+//
+static MThreading::Mutex* LogLock = nullptr;
+static std::string LogText;
+static const size_t LogMax = 256 * 1024;
+
+void Menu_Log(const char* text)
+{
+ if(!LogLock)
+  LogLock = MThreading::Mutex_Create();	// start-up runs on one thread
+
+ MThreading::Mutex_Lock(LogLock);
+ LogText += text;
+ if(LogText.size() > LogMax)
+ {
+  const size_t nl = LogText.find('\n', LogText.size() - LogMax);
+
+  LogText.erase(0, (nl == std::string::npos) ? LogText.size() - LogMax : nl + 1);
+ }
+ MThreading::Mutex_Unlock(LogLock);
 }
 
 void Menu_NoteNotice(bool error, const char* text)
@@ -329,6 +363,7 @@ static void ApplyQueue(bool game_running)
 
  bool need_video = false;
  bool need_sound = false;
+ bool need_mappings = false;
  unsigned saved_count = 0;
  std::string result;
 
@@ -355,6 +390,9 @@ static void ApplyQueue(bool game_running)
 
    if(cs && IsSoundDeviceSetting(*cs))
     need_sound = true;
+
+   if(cs && (cs->desc.flags & MDFNSF_CAT_INPUT_MAPPING))
+    need_mappings = true;
   }
   else
    result = "Not changed: \"" + c.second + "\" is not a valid value for " + c.first + ".";
@@ -365,6 +403,9 @@ static void ApplyQueue(bool game_running)
 
  if(need_sound && game_running)
   GT_ReinitSound();
+
+ if(need_mappings && game_running)
+  Input_ReloadMappings();
 
  if(saved_count)
   MainSaveSettings();
@@ -393,9 +434,38 @@ void Menu_GT_Update(void)
 //
 // Main thread: setup and events
 //
+static void ShotsForget(bool gl_alive);	// game list snapshots
+
+// Button mapping waiting for a press (MappingValue)
+static std::string CapName;	// the setting
+static bool CapAdd;		// add the press to the mapping, instead of replacing it
+
 static void MT_Close(void)
 {
+ Input_MenuCaptureCancel();
+ CapName.clear();
  MenuOpen.store(false, std::memory_order_release);
+}
+
+// The menu's look before scaling: menu.theme 0 dark, 1 light, 2 classic.
+static ImGuiStyle MT_MakeStyle(int theme)
+{
+ ImGuiStyle style;
+
+ if(theme == 1)
+  ImGui::StyleColorsLight(&style);
+ else if(theme == 2)
+  ImGui::StyleColorsClassic(&style);
+ else
+  ImGui::StyleColorsDark(&style);
+
+ style.WindowRounding = 6;
+ style.ChildRounding = 4;
+ style.FrameRounding = 3;
+ style.GrabRounding = 3;
+ style.Colors[ImGuiCol_WindowBg].w = 0.96f;
+
+ return style;
 }
 
 static void MT_Init(SDL_Window* window)
@@ -408,17 +478,20 @@ static void MT_Init(SDL_Window* window)
  io.LogFilename = nullptr;
  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
- ImGui::StyleColorsDark();
+ // Gamepad: moves through the menu and game list (D-pad), A chooses, B goes
+ // back (menu.gamepad, read at start-up).
+ if(MenuLock)
  {
-  ImGuiStyle& style = ImGui::GetStyle();
+  MThreading::Mutex_Lock(MenuLock);
+  const bool pad = MDFN_GetSettingB("menu.gamepad");
+  MThreading::Mutex_Unlock(MenuLock);
 
-  style.WindowRounding = 6;
-  style.ChildRounding = 4;
-  style.FrameRounding = 3;
-  style.GrabRounding = 3;
-  style.Colors[ImGuiCol_WindowBg].w = 0.96f;
+  if(pad && !SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER))
+   io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
  }
- MT_BaseStyle = ImGui::GetStyle();
+
+ MT_BaseStyle = MT_MakeStyle(0);
+ ImGui::GetStyle() = MT_BaseStyle;
 
  io.Fonts->AddFontDefaultVector();
 
@@ -428,6 +501,8 @@ static void MT_Init(SDL_Window* window)
 
 void Menu_MT_GLLost(void)
 {
+ ShotsForget(false);	// the textures went with the context
+
  if(MT_GLReady)
  {
   ImGui_ImplOpenGL2_Shutdown();
@@ -474,6 +549,19 @@ bool Menu_MT_Event(const SDL_Event* event)
 {
  if(!Menu_IsOpen())
   return false;
+
+ // Waiting for a press to set a mapping: Escape cancels; other keys go to the
+ // input code (input.cpp), not to the menu.
+ if(Input_MenuCaptureActive() && (event->type == SDL_KEYDOWN || event->type == SDL_KEYUP))
+ {
+  if(event->type == SDL_KEYDOWN && !event->key.repeat && event->key.keysym.scancode == SDL_SCANCODE_ESCAPE)
+  {
+   Input_MenuCaptureCancel();
+   return true;
+  }
+
+  return false;
+ }
 
  if(MT_Ready)
   ImGui_ImplSDL2_ProcessEvent(event);
@@ -523,9 +611,30 @@ struct Page
 {
  std::string title;
  std::vector<Section> sections;
+ std::string sys;	// system short name; empty for "General"
 };
 
 static std::vector<Page> AllPages;	// "All settings", built once
+
+// A system's name in the menu.  Two systems share a full name (Mednafen's
+// accurate "pce" and its faster "pce_fast"), so those are named by the start of
+// the full name and the short name: "PC Engine (pce)", "PC Engine (pce_fast)".
+static std::string SystemName(const MDFNGI* gi)
+{
+ for(const MDFNGI* o : MDFNSystems)
+  if(o != gi && !strcmp(o->fullname, gi->fullname))
+  {
+   std::string base = gi->fullname;
+   const size_t cut = std::min(base.find(" ("), base.find('/'));
+
+   if(cut != std::string::npos)
+    base.resize(cut);
+
+   return base + " (" + gi->shortname + ")";
+  }
+
+ return gi->fullname;
+}
 
 static const char* const GeneralTitles[][2] =
 {
@@ -555,7 +664,7 @@ static void BuildAllPages(void)
  for(const MDFNGI* gi : MDFNSystems)
  {
   sys_page[gi->shortname] = AllPages.size();
-  AllPages.push_back({ gi->fullname, {} });
+  AllPages.push_back({ SystemName(gi), {}, gi->shortname });
  }
 
  for(const MDFNCS& cs : settings)
@@ -577,7 +686,7 @@ static void BuildAllPages(void)
 
   if(flags & MDFNSF_CAT_INPUT_MAPPING)
   {
-   section = (spi != sys_page.end()) ? "Button mappings (F2 sets these in game)" : "Hotkeys";
+   section = (spi != sys_page.end()) ? "Button mappings" : "Hotkeys";
    closed = true;
   }
   else if(spi == sys_page.end())
@@ -765,6 +874,436 @@ static bool NumberEdit(const char* label, double* v, bool integer, double scale_
 }
 
 // One setting's editor.  Call with MenuLock held, inside a two-column table row.
+//
+// Button mappings and hotkeys: shown in words, set by pressing the key or pad
+// control (Input_MenuCapture*, input.cpp).
+//
+
+// One part of a mapping ("keyboard 0x0 40", "joystick 0x... button_3") in words.
+static std::string MappingPartText(const std::string& part)
+{
+ char dev[16] = { 0 }, id[40] = { 0 }, bn[64] = { 0 };
+
+ if(sscanf(part.c_str(), "%15s %39s %63s", dev, id, bn) < 3)
+  return part;
+
+ if(!strcmp(dev, "keyboard"))
+ {
+  const unsigned sc = strtoul(bn, nullptr, 10);
+  std::string ret;
+
+  if(strstr(bn, "+ctrl"))
+   ret += "Ctrl+";
+  if(strstr(bn, "+alt"))
+   ret += "Alt+";
+  if(strstr(bn, "+shift"))
+   ret += "Shift+";
+
+  const char* name = SDL_GetScancodeName((SDL_Scancode)sc);
+  ret += (name && name[0]) ? name : ("key " + std::to_string(sc));
+
+  return ret;
+ }
+
+ if(!strcmp(dev, "joystick"))
+ {
+  std::string pad = "Pad (not connected)";
+  std::array<uint8, 16> uid = { };
+  const char* h = id + 2;
+
+  if(!strncmp(id, "0x", 2) && strlen(h) == 32)
+  {
+   for(unsigned i = 0; i < 16; i++)
+   {
+    char b[3] = { h[i * 2], h[i * 2 + 1], 0 };
+    uid[i] = strtoul(b, nullptr, 16);
+   }
+
+   for(unsigned i = 0; i < JoystickManager::GetCount(); i++)
+   {
+    std::array<uint8, 16> u;
+
+    if(JoystickManager::GetUniqueIDByIndex(i, &u) && u == uid)
+     pad = "Pad " + std::to_string(i + 1);
+   }
+  }
+
+  unsigned n = 0;
+  char sign[4] = { 0 };
+
+  if(sscanf(bn, "button_%u", &n) == 1)
+   return pad + " button " + std::to_string(n);
+
+  if(sscanf(bn, "abs_%u%3[-+]", &n, sign) >= 1)
+   return pad + " axis " + std::to_string(n) + (strcmp(sign, "-") ? (strcmp(sign, "+") ? "" : " +") : " -");
+
+  if(sscanf(bn, "rel_%u%3[-+]", &n, sign) >= 1)
+   return pad + " wheel " + std::to_string(n) + (strcmp(sign, "-") ? (strcmp(sign, "+") ? "" : " +") : " -");
+
+  return pad + " " + bn;
+ }
+
+ if(!strcmp(dev, "mouse"))
+  return std::string("Mouse ") + bn;
+
+ return part;
+}
+
+// A whole mapping in words: "or" between alternatives, "+" within a combination.
+static std::string MappingText(const std::string& value)
+{
+ std::string ret;
+ size_t i = 0;
+
+ while(i < value.size())
+ {
+  size_t j = value.size(), oplen = 0;
+  const char* sep = nullptr;
+
+  for(const char* op : { " || ", " && ", " &! " })
+  {
+   const size_t k = value.find(op, i);
+
+   if(k != std::string::npos && k < j)
+   {
+    j = k;
+    oplen = strlen(op);
+    sep = op;
+   }
+  }
+
+  ret += MappingPartText(value.substr(i, j - i));
+
+  if(sep)
+   ret += !strcmp(sep, " || ") ? "  or  " : (!strcmp(sep, " && ") ? " + " : " + not ");
+
+  i = (j == value.size()) ? j : j + oplen;
+ }
+
+ return ret.empty() ? std::string("(none)") : ret;
+}
+
+// Call with MenuLock held.
+static void MappingValue(const MDFNCS& cs, const std::string& cur, float right_w)
+{
+ const bool command_key = !strncmp(cs.desc.name, "command.", 8);
+ const bool waiting = (CapName == cs.desc.name) && Input_MenuCaptureActive();
+ std::string mapping;
+
+ if(CapName == cs.desc.name && Input_MenuCaptureTake(&mapping))
+ {
+  CapName.clear();
+
+  if(CapAdd && !cur.empty() && cur.find(mapping) == std::string::npos)
+   SetValue(cs, cur + " || " + mapping);
+  else if(!CapAdd || cur.empty())
+   SetValue(cs, mapping);
+ }
+
+ const ImGuiStyle& st = ImGui::GetStyle();
+ const float sbw = ImGui::GetFrameHeight();	// the small "+" and "x" buttons
+ const float main_w = std::max<float>(ImGui::GetContentRegionAvail().x - right_w - sbw * 2 - st.ItemSpacing.x * 3, ImGui::GetFontSize() * 4);
+
+ // The mapping, in words, is the button that sets it.
+ ImGui::BeginDisabled(waiting);
+ {
+  const std::string text = waiting ? std::string("Press a key or pad control...  (Esc cancels)") : MappingText(cur);
+
+  if(waiting)
+   ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1.0f));
+  ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
+  if(ImGui::Button((text + "##set").c_str(), ImVec2(main_w, 0)))
+  {
+   CapName = cs.desc.name;
+   CapAdd = false;
+   Input_MenuCaptureStart(command_key);
+  }
+  ImGui::PopStyleVar();
+  if(waiting)
+   ImGui::PopStyleColor();
+  if(!waiting && ImGui::BeginItemTooltip())
+  {
+   ImGui::Text("%s", text.c_str());
+   ImGui::TextDisabled("%s", cur.c_str());
+   ImGui::Text("Click, then press the key or pad control to use in its place.");
+   ImGui::EndTooltip();
+  }
+ }
+
+ ImGui::SameLine();
+ if(ImGui::Button("+", ImVec2(sbw, 0)))
+ {
+  CapName = cs.desc.name;
+  CapAdd = true;
+  Input_MenuCaptureStart(command_key);
+ }
+ ImGui::SetItemTooltip("Add another key or pad control that also works for this.");
+ ImGui::SameLine();
+ if(ImGui::Button("x", ImVec2(sbw, 0)))
+  SetValue(cs, "");
+ ImGui::SetItemTooltip("Leave this with nothing mapped.");
+ ImGui::EndDisabled();
+}
+
+//
+// Colour settings (fps.textcolor, vb.default_color, *.gun_chairs and the like):
+// a colour picker in place of the number.
+//
+static bool IsColourSetting(const MDFNCS& cs)
+{
+ if(cs.desc.type != MDFNST_UINT)
+  return false;
+
+ const std::string n = cs.desc.name;
+
+ auto Ends = [&](const char* e) { const size_t l = strlen(e); return n.size() >= l && !n.compare(n.size() - l, l, e); };
+
+ return Ends("color") || Ends("gun_chairs");
+}
+
+static void ColourValue(const MDFNCS& cs, const std::string& cur, float right_w)
+{
+ const bool argb = cs.desc.maximum && strtoull(cs.desc.maximum, nullptr, 0) > 0x1000000;
+ const bool can_hide = !strcmp(cs.desc.name + std::max<int>(0, (int)strlen(cs.desc.name) - 10), "gun_chairs");
+ const uint32 v = (uint32)strtoull(cur.c_str(), nullptr, 0);
+ const bool off = can_hide && v == 0x1000000;
+ float col[4] = { ((v >> 16) & 0xFF) / 255.0f, ((v >> 8) & 0xFF) / 255.0f, (v & 0xFF) / 255.0f, argb ? ((v >> 24) & 0xFF) / 255.0f : 1.0f };
+ char buf[16];
+
+ ImGui::SetNextItemWidth(std::max<float>(ImGui::GetContentRegionAvail().x - right_w - ImGui::GetStyle().ItemSpacing.x - (can_hide ? ImGui::CalcTextSize("Off").x + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x * 2 : 0), ImGui::GetFontSize() * 6));
+ ImGui::BeginDisabled(off);
+ const bool changed = argb ? ImGui::ColorEdit4("##c", col, ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_AlphaBar) : ImGui::ColorEdit3("##c", col, ImGuiColorEditFlags_DisplayHex);
+ ImGui::EndDisabled();
+
+ if(changed)
+ {
+  const uint32 nv = ((uint32)lrintf(col[0] * 255) << 16) | ((uint32)lrintf(col[1] * 255) << 8) | (uint32)lrintf(col[2] * 255) | (argb ? ((uint32)lrintf(col[3] * 255) << 24) : 0);
+
+  snprintf(buf, sizeof(buf), argb ? "0x%08X" : "0x%06X", nv);
+  SetValue(cs, buf);
+ }
+
+ if(can_hide)
+ {
+  bool o = off;
+
+  ImGui::SameLine();
+  if(ImGui::Checkbox("Off", &o))
+   SetValue(cs, o ? "0x1000000" : "0xFF0000");
+  ImGui::SetItemTooltip("No crosshair drawn.");
+ }
+}
+
+//
+// Path settings: a Browse button with a folder and file picker.  filesys.path_*
+// take a folder; other path settings (BIOS files and the like) take a file, kept
+// as a bare file name when it is in the firmware folder.
+//
+static int MT_Theme = -1;	// menu.theme in use (MT_UpdateScale)
+
+// Folder names in the file lists: light blue on the dark themes, dark blue on the light one.
+static ImVec4 FolderColour(void)
+{
+ return (MT_Theme == 1) ? ImVec4(0.1f, 0.3f, 0.75f, 1.0f) : ImVec4(0.6f, 0.8f, 1.0f, 1.0f);
+}
+
+static std::string JoinPath(const std::string& dir, const std::string& name);
+static std::string ParentDir(const std::string& dir);
+std::string GetBaseDirectory(void);	// main.cpp
+
+static int PathKind(const MDFNCS& cs)	// 0 none, 1 folder, 2 file
+{
+ if(cs.desc.type != MDFNST_STRING || !(cs.desc.flags & MDFNSF_CAT_PATH))
+  return 0;
+
+ if(!strncmp(cs.desc.name, "filesys.fname_", 14))
+  return 0;
+
+ return !strncmp(cs.desc.name, "filesys.path_", 13) ? 1 : 2;
+}
+
+static std::string PickSetting;	// the setting the picker is for
+static int PickKind;
+static std::string PickDir;
+static std::vector<std::pair<std::string, bool>> PickList;	// name, is folder
+static bool PickDirty;
+static char PickPathBuf[1024];
+
+static void PickGo(const std::string& dir)
+{
+ PickDir = dir;
+ snprintf(PickPathBuf, sizeof(PickPathBuf), "%s", dir.c_str());
+ PickDirty = true;
+}
+
+static void PickRefresh(void)
+{
+ PickDirty = false;
+ PickList.clear();
+
+ try
+ {
+  NVFS.readdirentries(PickDir, [&](const std::string& name)
+  {
+   if(name == "." || name == "..")
+    return true;
+
+   VirtualFS::FileInfo fi;
+
+   try
+   {
+    if(!NVFS.finfo(JoinPath(PickDir, name), &fi, false))
+     return true;
+   }
+   catch(std::exception& e)
+   {
+    return true;
+   }
+
+   if(fi.is_directory || (PickKind == 2 && fi.is_regular))
+    PickList.push_back({ name, (bool)fi.is_directory });
+
+   return true;
+  });
+ }
+ catch(std::exception& e)
+ {
+ }
+
+ std::sort(PickList.begin(), PickList.end(), [](const std::pair<std::string, bool>& a, const std::pair<std::string, bool>& b)
+ {
+  if(a.second != b.second)
+   return a.second;
+
+  return strcasecmp_ascii(a.first, b.first) < 0;
+ });
+}
+
+// Call with MenuLock held.
+static void PathValue(const MDFNCS& cs, const std::string& cur, float right_w)
+{
+ const int kind = PathKind(cs);
+ const float bw = ImGui::CalcTextSize("Browse").x + ImGui::GetStyle().FramePadding.x * 2;
+ char buf[2048];
+
+ snprintf(buf, sizeof(buf), "%s", cur.c_str());
+ ImGui::SetNextItemWidth(std::max<float>(ImGui::GetContentRegionAvail().x - right_w - bw - ImGui::GetStyle().ItemSpacing.x * 2, ImGui::GetFontSize() * 4));
+ ImGui::InputText("##v", buf, sizeof(buf));
+ if(ImGui::IsItemDeactivatedAfterEdit())
+  SetValue(cs, buf);
+ ImGui::SameLine();
+
+ if(ImGui::Button("Browse", ImVec2(bw, 0)))
+ {
+  std::string start;
+
+  try
+  {
+   const std::string base = GetBaseDirectory();
+   const std::string resolved = (kind == 1) ? (NVFS.is_absolute_path(cur) ? cur : JoinPath(base, cur)) : MDFN_MakeFName(MDFNMKF_FIRMWARE, 0, cur.c_str());
+   VirtualFS::FileInfo fi;
+
+   if(kind == 1 && NVFS.finfo(resolved, &fi, false) && fi.is_directory)
+    start = resolved;
+   else
+    start = ParentDir(resolved);
+  }
+  catch(std::exception& e)
+  {
+   start = GetBaseDirectory();
+  }
+
+  PickSetting = cs.desc.name;
+  PickKind = kind;
+  PickGo(start.empty() ? GetBaseDirectory() : start);
+  ImGui::OpenPopup("Choose##pick");
+ }
+ ImGui::SetItemTooltip(kind == 1 ? "Choose the folder." : "Choose the file.");
+
+ ImGui::SetNextWindowSize(ImVec2(ImGui::GetMainViewport()->WorkSize.x * 0.6f, ImGui::GetMainViewport()->WorkSize.y * 0.6f), ImGuiCond_Appearing);
+ if(ImGui::BeginPopupModal("Choose##pick", nullptr, ImGuiWindowFlags_NoSavedSettings))
+ {
+  if(PickDirty)
+   PickRefresh();
+
+  ImGui::TextWrapped("%s: %s", PickKind == 1 ? "Choose a folder for" : "Choose a file for", PickSetting.c_str());
+  if(ImGui::Button("Up"))
+   PickGo(ParentDir(PickDir));
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(-FLT_MIN);
+  if(ImGui::InputText("##pickpath", PickPathBuf, sizeof(PickPathBuf), ImGuiInputTextFlags_EnterReturnsTrue))
+   PickGo(PickPathBuf);
+
+  std::string go, chosen;
+
+  if(ImGui::BeginChild("picklist", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 1.5f), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened))
+  {
+   for(size_t i = 0; i < PickList.size(); i++)
+   {
+    const auto& e = PickList[i];
+
+    ImGui::PushID((int)i);
+    if(e.second)
+     ImGui::PushStyleColor(ImGuiCol_Text, FolderColour());
+    if(ImGui::Selectable(e.second ? ("[" + e.first + "]").c_str() : e.first.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick))
+    {
+     if(e.second)
+      go = JoinPath(PickDir, e.first);
+     else if(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown))
+      chosen = JoinPath(PickDir, e.first);
+    }
+    if(e.second)
+     ImGui::PopStyleColor();
+    ImGui::PopID();
+   }
+  }
+  ImGui::EndChild();
+
+  if(PickKind == 1)
+  {
+   if(ImGui::Button("Use this folder"))
+    chosen = PickDir;
+   ImGui::SameLine();
+  }
+  else
+  {
+   ImGui::TextDisabled("Double-click a file to use it.");
+   ImGui::SameLine();
+  }
+  if(ImGui::Button("Cancel"))
+   ImGui::CloseCurrentPopup();
+
+  if(!go.empty())
+   PickGo(go);
+
+  if(!chosen.empty())
+  {
+   if(const MDFNCS* pcs = FindSetting(PickSetting.c_str()))
+   {
+    std::string v = chosen;
+
+    // A file in the firmware folder is kept as its bare name, as Mednafen's defaults are.
+    if(PickKind == 2)
+    {
+     try
+     {
+      if(MDFN_MakeFName(MDFNMKF_FIRMWARE, 0, "x") == JoinPath(ParentDir(chosen), "x"))
+       v = chosen.substr(chosen.find_last_of("/\\") + 1);
+     }
+     catch(std::exception& e)
+     {
+     }
+    }
+
+    SetValue(*pcs, v);
+   }
+   ImGui::CloseCurrentPopup();
+  }
+
+  ImGui::EndPopup();
+ }
+}
+
 static void SettingRow(const MDFNCS& cs, const char* label = nullptr)
 {
  const std::string cur = CurValue(cs);
@@ -781,6 +1320,20 @@ static void SettingRow(const MDFNCS& cs, const char* label = nullptr)
 
   if(text.size() > 1 && text.back() == '.' && text[text.size() - 2] != '.')
    text.pop_back();
+
+  // Button mappings: "pcfx, Port 1, Gamepad: UP ↑" reads "Port 1, Gamepad: UP"
+  // on the system's own page; the menu font has no arrow characters.
+  if(!label && (cs.desc.flags & MDFNSF_CAT_INPUT_MAPPING))
+  {
+   const size_t comma = text.find(", ");
+
+   if(comma != std::string::npos && text.find(':') > comma && strncmp(cs.desc.name, "command.", 8))
+    text.erase(0, comma + 2);
+
+   for(const char* arrow : { " \u2191", " \u2193", " \u2190", " \u2192", "\u2191", "\u2193", "\u2190", "\u2192" })
+    for(size_t k; (k = text.find(arrow)) != std::string::npos; )
+     text.erase(k, strlen(arrow));
+  }
 
   ImGui::TextWrapped("%s", text.c_str());
  }
@@ -806,7 +1359,13 @@ static void SettingRow(const MDFNCS& cs, const char* label = nullptr)
 
  ImGui::SetNextItemWidth(-reset_w - ImGui::GetStyle().ItemSpacing.x);
 
- switch(cs.desc.type)
+ if(cs.desc.flags & MDFNSF_CAT_INPUT_MAPPING)
+  MappingValue(cs, cur, reset_w);
+ else if(IsColourSetting(cs))
+  ColourValue(cs, cur, reset_w);
+ else if(PathKind(cs))
+  PathValue(cs, cur, reset_w);
+ else switch(cs.desc.type)
  {
   case MDFNST_INT:
   case MDFNST_UINT:
@@ -1995,21 +2554,354 @@ static void PageAll(const Page& page)
 //
 // Window
 //
-enum { PAGE_PICTURE = 0, PAGE_COLOUR, PAGE_ACCURACY, PAGE_DIAGNOSTICS, PAGE_ALL_FIRST };
+enum { PAGE_PICTURE = 0, PAGE_COLOUR, PAGE_ACCURACY, PAGE_DIAGNOSTICS, PAGE_CONTROLLERS, PAGE_BIOS, PAGE_LOG, PAGE_PREFS, PAGE_SYSTEMS, PAGE_ALL_FIRST };
+
+// Call with MenuLock held.
+static void PagePrefs(void)
+{
+ Note("How the menu itself looks and works.  Which systems the settings list shows is set on Choose systems; game folders and snapshot folders are set on the game list's Game folders tab.");
+ ImGui::Spacing();
+
+ if(BeginSettingsTable("prefs"))
+ {
+  SettingByName("menu.scale", "Menu size (0 follows the display's scaling)");
+  SettingByName("menu.theme", "Colours");
+  SettingByName("menu.tooltips", "Explanations when the pointer rests on something");
+  SettingByName("menu.list_font_scale", "Text size in the game lists");
+  SettingByName("menu.gamepad", "Gamepad moves through the menu and game list");
+  ImGui::EndTable();
+ }
+}
+
+//
+// Controllers: the joysticks and pads Mednafen found, in the order the button
+// mappings number them ("Pad 1", "Pad 2").
+//
+static void PageControllers(void)
+{
+ const unsigned n = JoystickManager::GetCount();
+
+ Note("The joysticks and gamepads Mednafen found when it started, numbered as the button mappings show them.  Mappings name a pad by its ID, so a pad keeps its mappings on another port.  To set a mapping, click it on the system's page under All settings and press the button.");
+ ImGui::Spacing();
+
+ if(!n)
+ {
+  ImGui::TextDisabled("No joysticks or gamepads found.  Connect one and restart Mednafen.");
+  return;
+ }
+
+ if(ImGui::BeginTable("pads", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_PadOuterX))
+ {
+  ImGui::TableSetupColumn("Pad", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Pad 00").x);
+  ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 0.5f);
+  ImGui::TableSetupColumn("ID in mappings", ImGuiTableColumnFlags_WidthStretch, 0.5f);
+  ImGui::TableHeadersRow();
+
+  for(unsigned i = 0; i < n; i++)
+  {
+   std::array<uint8, 16> uid = { };
+   char hex[2 + 32 + 1] = "0x";
+
+   JoystickManager::GetUniqueIDByIndex(i, &uid);
+   for(unsigned b = 0; b < 16; b++)
+    snprintf(hex + 2 + b * 2, 3, "%02x", uid[b]);
+
+   ImGui::TableNextRow();
+   ImGui::TableSetColumnIndex(0);
+   ImGui::Text("Pad %u", i + 1);
+   ImGui::TableSetColumnIndex(1);
+   ImGui::TextWrapped("%s", JoystickManager::GetName(i).c_str());
+   ImGui::TableSetColumnIndex(2);
+   ImGui::TextWrapped("%s", hex);
+  }
+  ImGui::EndTable();
+ }
+}
+
+//
+// BIOS check: each firmware setting of the systems in this build, whether the
+// file is found and whether it is the known good dump (SHA-256 as Mednaffe's
+// BIOS check).
+//
+struct BIOSEntry
+{
+ const char* setting;	// the setting naming the file, or a fixed file name in the firmware folder (with "system")
+ const char* name;
+ const char* sha256;	// known good dump; nullptr when there is none to check against
+ const char* system;	// set for a fixed file name: the system that uses it
+};
+
+static const BIOSEntry BIOSEntries[] =
+{
+ { "pcfx.bios", "PC-FX BIOS Version 1.00", "4b44ccf5d84cc83daa2e6a2bee00fdafa14eb58bdf5859e96d8861a891675417", nullptr },
+ { "pce.cdbios", "PC Engine (pce): Super CD-ROM2 System V3.00", "e11527b3b96ce112a037138988ca72fd117a6b0779c2480d9e03eaebece3d9ce", nullptr },
+ { "pce_fast.cdbios", "PC Engine (pce_fast): Super CD-ROM2 System V3.00", "e11527b3b96ce112a037138988ca72fd117a6b0779c2480d9e03eaebece3d9ce", nullptr },
+ { "pce.gecdbios", "PC Engine (pce): Games Express CD Card", nullptr, nullptr },
+ { "ss.bios_jp", "Saturn: Japan BIOS", "dcfef4b99605f872b6c3b6d05c045385cdea3d1b702906a0ed930df7bcb7deac", nullptr },
+ { "ss.bios_na_eu", "Saturn: North America and Europe BIOS", "96e106f740ab448cf89f0dd49dfbac7fe5391cb6bd6e14ad5e3061c13330266f", nullptr },
+ { "psx.bios_jp", "PlayStation: SCPH-5500 v3.0J (Japan)", "9c0421858e217805f4abe18698afea8d5aa36ff0727eb8484944e00eb5e7eadb", nullptr },
+ { "psx.bios_na", "PlayStation: SCPH-5501 v3.0A (North America)", "11052b6499e466bbf0a709b1f9cb6834a9418e66680387912451e971cf8a1fef", nullptr },
+ { "psx.bios_eu", "PlayStation: SCPH-5502 v3.0E (Europe)", "1faaa18fa820a0225e488d9f086296b8e6c46df739666093987ff7d8fd352c09", nullptr },
+ { "md.cdbios", "Genesis / Mega Drive: Sega CD BIOS", nullptr, nullptr },
+ { "gba.bios", "Game Boy Advance BIOS (optional)", nullptr, nullptr },
+ { "lynxboot.img", "Atari Lynx boot ROM", "c26a36c1990bcf841155e5a6fea4d2ee1a4d53b3cc772e70f257a962ad43b383", "lynx" },
+ { "disksys.rom", "Famicom Disk System BIOS", nullptr, "nes" },
+};
+
+struct BIOSResult
+{
+ std::string value;	// the setting's value it was checked for
+ std::string path;
+ bool found = false;
+ std::string sha256;
+};
+
+static std::map<std::string, BIOSResult> BIOSResults;	// by setting, until "Check again"
+
+static BIOSResult BIOSCheckFile(const std::string& setting_value)
+{
+ BIOSResult r;
+
+ r.value = setting_value;
+
+ try
+ {
+  r.path = MDFN_MakeFName(MDFNMKF_FIRMWARE, 0, setting_value.c_str());
+
+  FileStream fp(r.path, FileStream::MODE_READ);
+  sha256_hasher h;
+  std::vector<uint8> buf(65536);
+  uint64 got;
+
+  while((got = fp.read(buf.data(), buf.size(), false)) > 0)
+   h.process(buf.data(), got);
+
+  const sha256_digest d = h.digest();
+
+  for(uint8 b : d)
+  {
+   char t[3];
+
+   snprintf(t, sizeof(t), "%02x", b);
+   r.sha256 += t;
+  }
+
+  r.found = true;
+ }
+ catch(std::exception& e)
+ {
+  r.found = false;
+ }
+
+ return r;
+}
+
+// Call with MenuLock held.
+static void PageBIOS(void)
+{
+ Note("Each BIOS file the systems in this build use: whether Mednafen finds it, and whether it is the known good dump.  A file that is found but is not the known dump may still work.  The file names are settings on each system's page under All settings; a name without a folder is looked for in the firmware folder (filesys.path_firmware).");
+ ImGui::Spacing();
+
+ if(ImGui::Button("Check again"))
+  BIOSResults.clear();
+ ImGui::Spacing();
+
+ if(!ImGui::BeginTable("bios", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_PadOuterX))
+  return;
+
+ ImGui::TableSetupColumn("BIOS", ImGuiTableColumnFlags_WidthStretch, 0.35f);
+ ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthStretch, 0.25f);
+ ImGui::TableSetupColumn("File", ImGuiTableColumnFlags_WidthStretch, 0.40f);
+ ImGui::TableHeadersRow();
+
+ for(const BIOSEntry& e : BIOSEntries)
+ {
+  std::string value;
+
+  if(e.system)
+  {
+   bool have = false;
+
+   for(const MDFNGI* gi : MDFNSystems)
+    have |= !strcmp(gi->shortname, e.system);
+
+   if(!have)
+    continue;	// that system is not in this build
+
+   value = e.setting;
+  }
+  else
+  {
+   const MDFNCS* cs = FindSetting(e.setting);
+
+   if(!cs)
+    continue;	// that system is not in this build
+
+   value = CurValue(*cs);
+  }
+
+  if(!BIOSResults.count(e.setting) || BIOSResults[e.setting].value != value)
+   BIOSResults[e.setting] = BIOSCheckFile(value);
+
+  const BIOSResult& r = BIOSResults[e.setting];
+  const bool known = r.found && e.sha256 && r.sha256 == e.sha256;
+
+  ImGui::TableNextRow();
+  ImGui::TableSetColumnIndex(0);
+  ImGui::TextWrapped("%s", e.name);
+  ImGui::TextDisabled("%s%s", e.setting, e.system ? " (fixed name)" : "");
+
+  ImGui::TableSetColumnIndex(1);
+  if(!r.found)
+   ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Not found");
+  else if(known)
+   ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1.0f), "OK: the known good dump");
+  else if(e.sha256)
+   ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Found, not the known dump");
+  else
+   ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1.0f), "Found");
+
+  if(ImGui::BeginItemTooltip())
+  {
+   if(r.found)
+    ImGui::Text("SHA-256 of the file:\n%s", r.sha256.c_str());
+   if(e.sha256)
+    ImGui::Text("SHA-256 of the known good dump:\n%s", e.sha256);
+   ImGui::EndTooltip();
+  }
+
+  ImGui::TableSetColumnIndex(2);
+  ImGui::TextWrapped("%s", r.path.c_str());
+ }
+
+ ImGui::EndTable();
+}
+
+//
+// Log: Mednafen's messages since it started.
+//
+static bool LogFollow = true;
+
+static void PageLog(void)
+{
+ std::string text;
+
+ MThreading::Mutex_Lock(LogLock);
+ text = LogText;
+ MThreading::Mutex_Unlock(LogLock);
+
+ if(ImGui::Button("Copy all"))
+  ImGui::SetClipboardText(text.c_str());
+ ImGui::SameLine();
+ if(ImGui::Button("Clear"))
+ {
+  MThreading::Mutex_Lock(LogLock);
+  LogText.clear();
+  MThreading::Mutex_Unlock(LogLock);
+  text.clear();
+ }
+ ImGui::SameLine();
+ ImGui::Checkbox("Follow new lines", &LogFollow);
+
+ ImGui::BeginChild("log", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+ ImGui::TextUnformatted(text.c_str(), text.c_str() + text.size());
+ if(LogFollow)
+  ImGui::SetScrollHereY(1.0f);
+ ImGui::EndChild();
+}
+
+//
+// Systems listed under "All settings" (menu.systems: short names separated by
+// spaces; empty lists every system).  Hiding a system only shortens the list;
+// its games still load, and the system of the game running is always listed.
+//
+static std::vector<std::string> ShownSystems(void)
+{
+ std::vector<std::string> ret;
+ const MDFNCS* cs = FindSetting("menu.systems");
+ const std::string v = cs ? CurValue(*cs) : std::string();
+ size_t i = 0;
+
+ while(i < v.size())
+ {
+  while(i < v.size() && (v[i] == ' ' || v[i] == ','))
+   i++;
+  size_t j = i;
+  while(j < v.size() && v[j] != ' ' && v[j] != ',')
+   j++;
+  if(j > i)
+   ret.push_back(v.substr(i, j - i));
+  i = j;
+ }
+
+ return ret;
+}
+
+static bool SystemShown(const std::vector<std::string>& shown, const std::string& sys)
+{
+ return shown.empty() || std::find(shown.begin(), shown.end(), sys) != shown.end();
+}
+
+static void PageSystems(void)
+{
+ const std::vector<std::string> shown = ShownSystems();
+ std::vector<std::string> next;
+ bool changed = false;
+
+ ImGui::TextWrapped("Tick the systems to list under All settings.  A system left unticked is only hidden from the list: its games still load, and the system of the game running is always listed.  With every system ticked, or none, the list shows them all.");
+ ImGui::Spacing();
+
+ for(const MDFNGI* gi : MDFNSystems)
+ {
+  bool on = !shown.empty() && SystemShown(shown, gi->shortname);
+
+  if(ImGui::Checkbox(SystemName(gi).c_str(), &on))
+   changed = true;
+
+  if(on)
+   next.push_back(gi->shortname);
+ }
+
+ ImGui::Spacing();
+ if(ImGui::Button("List every system"))
+ {
+  next.clear();
+  changed = true;
+ }
+
+ if(changed)
+ {
+  std::string v;
+
+  if(next.size() < MDFNSystems.size())
+   for(const std::string& s : next)
+    v += (v.empty() ? "" : " ") + s;
+
+  QueueByName("menu.systems", v);
+ }
+}
 
 static int CurPage = PAGE_PICTURE;
 
 // Menu size: menu.scale, or with menu.scale 0 the display's scaling (Windows:
 // Settings > Display > Scale, which SDL reports as the monitor's DPI over 96;
 // Mednafen is DPI-aware there).  Capped so the menu still fits the window.
+static bool MT_Tips = true;
+static float MT_ListFont = 1.0f;	// menu.list_font_scale: game list text size
+
 static void MT_UpdateScale(SDL_Window* window, int screen_w, int screen_h)
 {
  float scale = 0;
+ int theme = 0;
+ bool tips = true;
 
  if(MenuLock)
  {
   MThreading::Mutex_Lock(MenuLock);
   scale = MDFN_GetSettingF("menu.scale");
+  theme = MDFN_GetSettingI("menu.theme");
+  tips = MDFN_GetSettingB("menu.tooltips");
+  MT_ListFont = MDFN_GetSettingF("menu.list_font_scale");
   MThreading::Mutex_Unlock(MenuLock);
  }
 
@@ -2027,15 +2919,25 @@ static void MT_UpdateScale(SDL_Window* window, int screen_w, int screen_h)
  scale = std::max<float>(0.75f, std::min<float>(4.0f, scale));
  scale = floorf(scale * 8 + 0.5f) / 8;
 
- if(scale != MT_Scale)
+ if(scale != MT_Scale || theme != MT_Theme || tips != MT_Tips)
  {
   ImGuiStyle& style = ImGui::GetStyle();
+
+  if(theme != MT_Theme)
+   MT_BaseStyle = MT_MakeStyle(theme);
 
   style = MT_BaseStyle;
   style.ScaleAllSizes(scale);
   style.FontSizeBase = 16.0f;
   style.FontScaleMain = scale;
+
+  // menu.tooltips off: the pop-up explanations never appear.
+  if(!tips)
+   style.HoverDelayShort = style.HoverDelayNormal = 1.0e9f;
+
   MT_Scale = scale;
+  MT_Theme = theme;
+  MT_Tips = tips;
  }
 }
 
@@ -2054,10 +2956,17 @@ static void SettingsPanel(const std::string& sys)
 
  for(const MDFNGI* gi : MDFNSystems)
   if(sys == gi->shortname)
-   sys_name = gi->fullname;
+   sys_name = SystemName(gi);
 
- // Page list
- const float list_w = ImGui::GetFontSize() * 13;
+ // Page list, wide enough for the longest system name it shows (up to 40% of the window)
+ const std::vector<std::string> shown = ShownSystems();
+ float list_w = ImGui::GetFontSize() * 13;
+
+ for(const Page& p : AllPages)
+  if(p.sys.empty() || p.sys == sys || SystemShown(shown, p.sys))
+   list_w = std::max<float>(list_w, ImGui::CalcTextSize(p.title.c_str()).x + ImGui::GetStyle().WindowPadding.x * 2 + ImGui::GetStyle().ScrollbarSize);
+
+ list_w = std::min<float>(list_w, ImGui::GetContentRegionAvail().x * 0.4f);
  const float foot_h = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
 
  ImGui::BeginChild("pages", ImVec2(list_w, -foot_h), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
@@ -2074,11 +2983,31 @@ static void SettingsPanel(const std::string& sys)
    CurPage = PAGE_DIAGNOSTICS;
  }
  ImGui::Spacing();
+ ImGui::TextDisabled("Tools");
+ if(ImGui::Selectable("Controllers", CurPage == PAGE_CONTROLLERS))
+  CurPage = PAGE_CONTROLLERS;
+ if(ImGui::Selectable("BIOS check", CurPage == PAGE_BIOS))
+  CurPage = PAGE_BIOS;
+ if(ImGui::Selectable("Log", CurPage == PAGE_LOG))
+  CurPage = PAGE_LOG;
+ if(ImGui::Selectable("Menu preferences", CurPage == PAGE_PREFS))
+  CurPage = PAGE_PREFS;
+ ImGui::Spacing();
  ImGui::TextDisabled("All settings");
+ if(ImGui::Selectable("Choose systems", CurPage == PAGE_SYSTEMS))
+  CurPage = PAGE_SYSTEMS;
+
  for(size_t i = 0; i < AllPages.size(); i++)
  {
   if(AllPages[i].sections.empty())
    continue;
+
+  if(!AllPages[i].sys.empty() && AllPages[i].sys != sys && !SystemShown(shown, AllPages[i].sys))
+  {
+   if(CurPage == (int)(PAGE_ALL_FIRST + i))
+    CurPage = PAGE_SYSTEMS;
+   continue;
+  }
 
   ImGui::PushID((int)i);
   if(ImGui::Selectable(AllPages[i].title.c_str(), CurPage == (int)(PAGE_ALL_FIRST + i)))
@@ -2102,6 +3031,16 @@ static void SettingsPanel(const std::string& sys)
   PageAccuracy();
  else if(CurPage == PAGE_DIAGNOSTICS)
   PageDiagnostics();
+ else if(CurPage == PAGE_SYSTEMS)
+  PageSystems();
+ else if(CurPage == PAGE_CONTROLLERS)
+  PageControllers();
+ else if(CurPage == PAGE_BIOS)
+  PageBIOS();
+ else if(CurPage == PAGE_LOG)
+  PageLog();
+ else if(CurPage == PAGE_PREFS)
+  PagePrefs();
  else if(CurPage >= PAGE_ALL_FIRST && (size_t)(CurPage - PAGE_ALL_FIRST) < AllPages.size())
  {
   ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
@@ -2123,7 +3062,10 @@ static void SettingsPanel(const std::string& sys)
 //
 // Launcher: a folder browser and the recent games, shown when Mednafen starts
 // without a game.  pdg_launcher.txt in the Mednafen folder keeps the last folder
-// ("folder <path>") and the recent games ("recent <path>", newest first).
+// ("folder <path>"), the recent games ("recent <path>", newest first), and,
+// tab-separated, the game folders ("gamefolder", path, recursive, hide
+// extensions, filters, snapshot folders A and B), the game folder shown, the
+// tab shown, the screenshots switch and the additional options.
 //
 std::string GetBaseDirectory(void);	// main.cpp
 
@@ -2141,6 +3083,41 @@ static bool BrowseDirty = true;
 static bool BrowseAllFiles = false;
 static char BrowsePathBuf[1024];
 static int LauncherTab = 0;	// 0 games, 1 settings
+
+// Game folders (Mednaffe's Manage Folders): folders listed as games, each with
+// its own scan options and up to two snapshot folders.
+struct GameFolder
+{
+ std::string path;
+ bool recursive;
+ bool hide_ext;
+ std::string filters;	// "*.cue *.zip"; empty: every file a system takes
+ std::string snap_a, snap_b;
+};
+
+struct GameItem
+{
+ std::string path;
+ std::string name;	// as listed
+};
+
+static std::vector<GameFolder> Folders;
+static int FolderSel = 0;
+static std::vector<GameItem> FolderGames;
+static bool FolderDirty = true;
+static bool FolderCapped = false;
+static std::string FolderError;
+static std::string GameSelPath;
+static char GameSearch[256];
+static bool ShowShots = true;
+static int GamesTab = 0;	// 0 browse, 1 game folders
+static char AddFolderBuf[1024];
+
+// Additional options: settings for each game started while ticked, as on the
+// command line ("-pcfx.slend 239"); per-game overrides, never saved.
+static bool UseOptions = false;
+static char OptionsBuf[1024];
+static std::string OptionsError;
 static bool LauncherLoaded = false;
 static bool LauncherFocusFirst = false;	// keyboard focus on the newest recent game
 static const size_t RecentMax = 20;
@@ -2165,10 +3142,43 @@ static void LauncherLoad(void)
    if(!line.empty() && line.back() == '\r')
     line.pop_back();
 
+   std::vector<std::string> f;
+
+   for(size_t i = 0, j; ; i = j + 1)
+   {
+    j = line.find('\t', i);
+    f.push_back(line.substr(i, (j == std::string::npos) ? std::string::npos : j - i));
+    if(j == std::string::npos)
+     break;
+   }
+
    if(line.compare(0, 7, "folder ") == 0)
     BrowseDir = line.substr(7);
    else if(line.compare(0, 7, "recent ") == 0 && Recent.size() < RecentMax)
     Recent.push_back(line.substr(7));
+   else if(f[0] == "gamefolder" && f.size() >= 7)
+   {
+    GameFolder g;
+
+    g.path = f[1];
+    g.recursive = (f[2] == "1");
+    g.hide_ext = (f[3] == "1");
+    g.filters = f[4];
+    g.snap_a = f[5];
+    g.snap_b = f[6];
+    Folders.push_back(g);
+   }
+   else if(f[0] == "gamefolder_selected" && f.size() >= 2)
+    FolderSel = atoi(f[1].c_str());
+   else if(f[0] == "games_tab" && f.size() >= 2)
+    GamesTab = atoi(f[1].c_str()) ? 1 : 0;
+   else if(f[0] == "screenshots" && f.size() >= 2)
+    ShowShots = (f[1] == "1");
+   else if(f[0] == "options" && f.size() >= 3)
+   {
+    UseOptions = (f[1] == "1");
+    snprintf(OptionsBuf, sizeof(OptionsBuf), "%s", f[2].c_str());
+   }
   }
  }
  catch(std::exception& e)
@@ -2191,6 +3201,12 @@ static void LauncherSave(void)
   fs.put_line("folder " + BrowseDir);
   for(const std::string& r : Recent)
    fs.put_line("recent " + r);
+  for(const GameFolder& g : Folders)
+   fs.put_line("gamefolder\t" + g.path + "\t" + (g.recursive ? "1" : "0") + "\t" + (g.hide_ext ? "1" : "0") + "\t" + g.filters + "\t" + g.snap_a + "\t" + g.snap_b);
+  fs.put_line("gamefolder_selected\t" + std::to_string(FolderSel));
+  fs.put_line("games_tab\t" + std::to_string(GamesTab));
+  fs.put_line(std::string("screenshots\t") + (ShowShots ? "1" : "0"));
+  fs.put_line(std::string("options\t") + (UseOptions ? "1" : "0") + "\t" + OptionsBuf);
 
   fs.close();
  }
@@ -2253,8 +3269,77 @@ bool Menu_MT_LauncherActive(void)
  return MT_Launcher;
 }
 
+// Additional options as name/value pairs: "-pcfx.slend 239 -video.fs 1".
+// Quotes keep spaces in a value.  False, with OptionsError set, on a fault.
+static bool ParseOptions(const char* text, std::vector<std::pair<std::string, std::string>>* out)
+{
+ std::vector<std::string> tok;
+ std::string cur;
+ bool in_q = false, have = false;
+
+ for(const char* p = text; ; p++)
+ {
+  const char c = *p;
+
+  if(c == '"')
+  {
+   in_q = !in_q;
+   have = true;
+  }
+  else if(!c || (!in_q && (c == ' ' || c == '\t')))
+  {
+   if(have)
+    tok.push_back(cur);
+   cur.clear();
+   have = false;
+   if(!c)
+    break;
+  }
+  else
+  {
+   cur += c;
+   have = true;
+  }
+ }
+
+ out->clear();
+ for(size_t i = 0; i < tok.size(); i += 2)
+ {
+  if(tok[i].size() < 2 || tok[i][0] != '-')
+  {
+   OptionsError = "Additional options: \"" + tok[i] + "\" should be a setting name starting with -, as -pcfx.slend.";
+   return false;
+  }
+
+  if(i + 1 >= tok.size())
+  {
+   OptionsError = "Additional options: " + tok[i] + " has no value.";
+   return false;
+  }
+
+  const std::string name = tok[i].substr(1);
+
+  if(!FindSetting(name.c_str()))
+  {
+   OptionsError = "Additional options: there is no setting named " + name + ".";
+   return false;
+  }
+
+  out->push_back({ name, tok[i + 1] });
+ }
+
+ OptionsError.clear();
+ return true;
+}
+
 static void Launch(const std::string& path)
 {
+ std::vector<std::pair<std::string, std::string>> opts;
+
+ if(UseOptions && !ParseOptions(OptionsBuf, &opts))
+  return;	// the fault shows under the list
+
+ MDFNI_SetLaunchOverrides(opts);
  MT_LaunchPath = path;
  MT_LaunchPending = true;
 }
@@ -2398,9 +3483,508 @@ static void GoToDir(const std::string& dir)
  LauncherSave();
 }
 
+// "*" and "?" wildcards, letter case ignored.
+static bool WildMatch(const char* pat, const char* s)
+{
+ if(!*pat)
+  return !*s;
+
+ if(*pat == '*')
+ {
+  for(const char* t = s; ; t++)
+  {
+   if(WildMatch(pat + 1, t))
+    return true;
+   if(!*t)
+    return false;
+  }
+ }
+
+ if(!*s)
+  return false;
+
+ if(*pat != '?' && tolower((unsigned char)*pat) != tolower((unsigned char)*s))
+  return false;
+
+ return WildMatch(pat + 1, s + 1);
+}
+
+static bool FolderFilterMatch(const GameFolder& g, const std::string& name)
+{
+ if(g.filters.find_first_not_of(" \t") == std::string::npos)
+  return KnownExtension(name);
+
+ size_t i = 0;
+
+ while(i < g.filters.size())
+ {
+  while(i < g.filters.size() && (g.filters[i] == ' ' || g.filters[i] == '\t'))
+   i++;
+  size_t j = i;
+  while(j < g.filters.size() && g.filters[j] != ' ' && g.filters[j] != '\t')
+   j++;
+  if(j > i && WildMatch(g.filters.substr(i, j - i).c_str(), name.c_str()))
+   return true;
+  i = j;
+ }
+
+ return false;
+}
+
+static const size_t FolderMaxGames = 20000;
+
+static void ScanFolder(const GameFolder& g, const std::string& dir, const std::string& rel, unsigned depth)
+{
+ NVFS.readdirentries(dir, [&](const std::string& name)
+ {
+  if(name == "." || name == ".." || FolderGames.size() >= FolderMaxGames)
+  {
+   FolderCapped |= (FolderGames.size() >= FolderMaxGames);
+   return FolderGames.size() < FolderMaxGames;
+  }
+
+  VirtualFS::FileInfo fi;
+  const std::string full = JoinPath(dir, name);
+
+  try
+  {
+   if(!NVFS.finfo(full, &fi, false))
+    return true;
+  }
+  catch(std::exception& e)
+  {
+   return true;
+  }
+
+  if(fi.is_directory)
+  {
+   if(g.recursive && depth < 8)
+   {
+    try
+    {
+     ScanFolder(g, full, rel + name + PSS, depth + 1);
+    }
+    catch(std::exception& e)
+    {
+     // An unreadable subfolder is skipped.
+    }
+   }
+  }
+  else if(fi.is_regular && FolderFilterMatch(g, name))
+  {
+   std::string shown = name;
+
+   if(g.hide_ext)
+   {
+    const size_t dot = shown.find_last_of('.');
+
+    if(dot != std::string::npos && dot > 0)
+     shown.resize(dot);
+   }
+
+   FolderGames.push_back({ full, shown });	// the file name alone, as Mednaffe lists it; the tooltip has the path
+  }
+
+  return true;
+ });
+}
+
+static void RefreshFolder(void)
+{
+ FolderDirty = false;
+ FolderGames.clear();
+ FolderError.clear();
+ FolderCapped = false;
+
+ if(FolderSel < 0 || (size_t)FolderSel >= Folders.size())
+  return;
+
+ try
+ {
+  ScanFolder(Folders[FolderSel], Folders[FolderSel].path, "", 0);
+ }
+ catch(std::exception& e)
+ {
+  FolderError = e.what();
+ }
+
+ std::sort(FolderGames.begin(), FolderGames.end(), [](const GameItem& a, const GameItem& b) { return strcasecmp_ascii(a.name, b.name) < 0; });
+}
+
+//
+// Snapshots of the selected game: <game file name without extension>.png
+// (or .jpg) in the folder's snapshot folders A and B.
+//
+struct ShotTex
+{
+ unsigned tex;
+ int w, h;
+};
+
+static std::map<std::string, ShotTex> ShotCache;	// by image path; a tex of 0 means no image there
+
+static void ShotsForget(bool gl_alive)
+{
+ if(gl_alive)
+  for(auto const& c : ShotCache)
+   MenuGL_DeleteTexture(c.second.tex);
+
+ ShotCache.clear();
+}
+
+static const ShotTex* ShotFor(const std::string& snap_dir, const std::string& game_path)
+{
+ if(snap_dir.empty())
+  return nullptr;
+
+ const size_t sl = game_path.find_last_of("/\\");
+ std::string base = (sl == std::string::npos) ? game_path : game_path.substr(sl + 1);
+ const size_t dot = base.find_last_of('.');
+
+ if(dot != std::string::npos && dot > 0)
+  base.resize(dot);
+
+ for(const char* ext : { ".png", ".jpg", ".jpeg" })
+ {
+  const std::string p = JoinPath(snap_dir, base + ext);
+  auto it = ShotCache.find(p);
+
+  if(it == ShotCache.end())
+  {
+   ShotTex st = { 0, 0, 0 };
+
+   try
+   {
+    FileStream fs(p, FileStream::MODE_READ);
+    std::vector<uint8> data(std::min<uint64>(fs.size(), 64 << 20));
+    int n = 0;
+
+    fs.read(data.data(), data.size());
+    if(uint8* rgba = stbi_load_from_memory(data.data(), (int)data.size(), &st.w, &st.h, &n, 4))
+    {
+     st.tex = MenuGL_CreateTexture(st.w, st.h, rgba);
+     stbi_image_free(rgba);
+    }
+   }
+   catch(std::exception& e)
+   {
+    // No image under that name.
+   }
+
+   it = ShotCache.insert({ p, st }).first;
+  }
+
+  if(it->second.tex)
+   return &it->second;
+ }
+
+ return nullptr;
+}
+
+static void ShotImage(const ShotTex* st, float w, float h)
+{
+ if(!st || st->w <= 0 || st->h <= 0)
+ {
+  ImGui::Dummy(ImVec2(w, h));
+  return;
+ }
+
+ const float scale = std::min(w / st->w, h / st->h);
+ const ImVec2 sz(st->w * scale, st->h * scale);
+
+ ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (w - sz.x) * 0.5f);
+ ImGui::Image((ImTextureID)(uintptr_t)st->tex, sz);
+}
+
+static void ManageFoldersPopup(void)
+{
+ ImGui::SetNextWindowSize(ImVec2(ImGui::GetMainViewport()->WorkSize.x * 0.85f, ImGui::GetMainViewport()->WorkSize.y * 0.75f), ImGuiCond_Appearing);
+ if(!ImGui::BeginPopupModal("Game folders", nullptr, ImGuiWindowFlags_NoSavedSettings))
+  return;
+
+ bool changed = false;
+ int move = -1, move_dir = 0, remove = -1;
+
+ Note("Each folder is listed as games on the Game folders tab.  Recursive: also the folders inside it.  Filters: file names to list, separated by spaces (as *.cue *.zip); empty lists every file a system takes.  Snapshot folders: where the game list looks for <game file name>.png or .jpg to show beside the list.");
+ ImGui::Spacing();
+
+ if(ImGui::BeginTable("folders", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_PadOuterX | ImGuiTableFlags_ScrollY, ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 2.5f)))
+ {
+  ImGui::TableSetupScrollFreeze(0, 1);
+  ImGui::TableSetupColumn("Folder", ImGuiTableColumnFlags_WidthStretch, 0.32f);
+  ImGui::TableSetupColumn("Recursive", ImGuiTableColumnFlags_WidthFixed);
+  ImGui::TableSetupColumn("Hide ext.", ImGuiTableColumnFlags_WidthFixed);
+  ImGui::TableSetupColumn("Filters", ImGuiTableColumnFlags_WidthStretch, 0.14f);
+  ImGui::TableSetupColumn("Snapshots A", ImGuiTableColumnFlags_WidthStretch, 0.2f);
+  ImGui::TableSetupColumn("Snapshots B", ImGuiTableColumnFlags_WidthStretch, 0.2f);
+  ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight() * 3 + ImGui::GetStyle().ItemSpacing.x * 2);
+  ImGui::TableHeadersRow();
+
+  for(size_t i = 0; i < Folders.size(); i++)
+  {
+   GameFolder& g = Folders[i];
+   auto Field = [&](const char* id, std::string& v)
+   {
+    char buf[1024];
+
+    snprintf(buf, sizeof(buf), "%s", v.c_str());
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputText(id, buf, sizeof(buf));
+    if(ImGui::IsItemDeactivatedAfterEdit())
+    {
+     v = buf;
+     changed = true;
+    }
+   };
+
+   ImGui::PushID((int)i);
+   ImGui::TableNextRow();
+   ImGui::TableSetColumnIndex(0);
+   Field("##path", g.path);
+   ImGui::TableSetColumnIndex(1);
+   changed |= ImGui::Checkbox("##rec", &g.recursive);
+   ImGui::TableSetColumnIndex(2);
+   changed |= ImGui::Checkbox("##hide", &g.hide_ext);
+   ImGui::TableSetColumnIndex(3);
+   Field("##filters", g.filters);
+   ImGui::TableSetColumnIndex(4);
+   Field("##snapa", g.snap_a);
+   ImGui::TableSetColumnIndex(5);
+   Field("##snapb", g.snap_b);
+   ImGui::TableSetColumnIndex(6);
+   ImGui::BeginDisabled(i == 0);
+   if(ImGui::ArrowButton("##up", ImGuiDir_Up))
+    move = (int)i, move_dir = -1;
+   ImGui::EndDisabled();
+   ImGui::SameLine();
+   ImGui::BeginDisabled(i + 1 == Folders.size());
+   if(ImGui::ArrowButton("##down", ImGuiDir_Down))
+    move = (int)i, move_dir = 1;
+   ImGui::EndDisabled();
+   ImGui::SameLine();
+   if(ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0)))
+    remove = (int)i;
+   ImGui::SetItemTooltip("Remove this folder from the list (the folder itself is not touched).");
+   ImGui::PopID();
+  }
+  ImGui::EndTable();
+ }
+
+ if(move >= 0)
+ {
+  std::swap(Folders[move], Folders[move + move_dir]);
+  if(FolderSel == move)
+   FolderSel += move_dir;
+  else if(FolderSel == move + move_dir)
+   FolderSel -= move_dir;
+  changed = true;
+ }
+
+ if(remove >= 0)
+ {
+  Folders.erase(Folders.begin() + remove);
+  if(remove < FolderSel)
+   FolderSel--;
+  if(FolderSel >= (int)Folders.size())
+   FolderSel = std::max(0, (int)Folders.size() - 1);
+  changed = true;
+ }
+
+ auto AddFolder = [&](const std::string& p)
+ {
+  if(p.empty())
+   return;
+
+  GameFolder g;
+
+  g.path = p;
+  g.recursive = false;
+  g.hide_ext = false;
+  Folders.push_back(g);
+  FolderSel = (int)Folders.size() - 1;
+  changed = true;
+ };
+
+ if(ImGui::Button("Add the folder open in Browse"))
+  AddFolder(BrowseDir);
+ ImGui::SetItemTooltip("%s", BrowseDir.c_str());
+ ImGui::SameLine();
+ ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("Add").x - ImGui::CalcTextSize("Close").x - ImGui::GetStyle().FramePadding.x * 4 - ImGui::GetStyle().ItemSpacing.x * 2);
+ ImGui::InputTextWithHint("##addpath", "or type a folder", AddFolderBuf, sizeof(AddFolderBuf));
+ ImGui::SameLine();
+ if(ImGui::Button("Add"))
+ {
+  AddFolder(AddFolderBuf);
+  AddFolderBuf[0] = 0;
+ }
+ ImGui::SameLine();
+ if(ImGui::Button("Close"))
+  ImGui::CloseCurrentPopup();
+
+ if(changed)
+ {
+  FolderDirty = true;
+  ShotsForget(true);
+  LauncherSave();
+ }
+
+ ImGui::EndPopup();
+}
+
+static void LauncherFolderGames(void)
+{
+ if(FolderDirty)
+  RefreshFolder();
+
+ // Folder choice
+ {
+  const float manage_w = ImGui::CalcTextSize("Manage folders").x + ImGui::GetStyle().FramePadding.x * 2;
+  const float rescan_w = ImGui::CalcTextSize("Rescan").x + ImGui::GetStyle().FramePadding.x * 2;
+  const std::string cur = (FolderSel >= 0 && (size_t)FolderSel < Folders.size()) ? Folders[FolderSel].path : std::string("(no folders yet)");
+
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - manage_w - rescan_w - ImGui::GetStyle().ItemSpacing.x * 2);
+  if(ImGui::BeginCombo("##folder", cur.c_str()))
+  {
+   for(size_t i = 0; i < Folders.size(); i++)
+   {
+    ImGui::PushID((int)i);
+    if(ImGui::Selectable(Folders[i].path.c_str(), (int)i == FolderSel))
+    {
+     FolderSel = (int)i;
+     FolderDirty = true;
+     LauncherSave();
+    }
+    ImGui::PopID();
+   }
+   ImGui::EndCombo();
+  }
+  ImGui::SameLine();
+  if(ImGui::Button("Rescan"))
+  {
+   FolderDirty = true;
+   ShotsForget(true);
+  }
+  ImGui::SetItemTooltip("Read the folder again, and the snapshots.");
+  ImGui::SameLine();
+  if(ImGui::Button("Manage folders"))
+   ImGui::OpenPopup("Game folders");
+  ManageFoldersPopup();
+ }
+
+ if(Folders.empty())
+ {
+  Note("No game folders yet.  Click Manage folders to add the folders that hold your games.");
+  return;
+ }
+
+ // Search and screenshots switch
+ {
+  const float shots_w = ImGui::CalcTextSize("Show screenshots").x + ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
+
+  ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - shots_w - ImGui::GetStyle().ItemSpacing.x);
+  ImGui::InputTextWithHint("##search", "Search the list", GameSearch, sizeof(GameSearch));
+  ImGui::SameLine();
+  if(ImGui::Checkbox("Show screenshots", &ShowShots))
+   LauncherSave();
+ }
+
+ if(!FolderError.empty())
+  ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", FolderError.c_str());
+
+ std::vector<const GameItem*> shown;
+ std::string needle = GameSearch;
+
+ std::transform(needle.begin(), needle.end(), needle.begin(), [](unsigned char c) { return (char)tolower(c); });
+ for(const GameItem& gi : FolderGames)
+ {
+  std::string n = gi.name;
+
+  std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return (char)tolower(c); });
+  if(needle.empty() || n.find(needle) != std::string::npos)
+   shown.push_back(&gi);
+ }
+
+ const float status_h = ImGui::GetFrameHeightWithSpacing();
+ const GameFolder& g = Folders[FolderSel];
+ const bool shots = ShowShots && (!g.snap_a.empty() || !g.snap_b.empty());
+ const float list_w = shots ? ImGui::GetContentRegionAvail().x * 0.55f : 0.0f;
+
+ if(ImGui::BeginChild("games", ImVec2(list_w, -status_h), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened))
+ {
+  ImGui::PushFont(nullptr, 16.0f * MT_ListFont);
+  for(size_t i = 0; i < shown.size(); i++)
+  {
+   const GameItem& gi = *shown[i];
+
+   ImGui::PushID((int)i);
+   if(ImGui::Selectable(gi.name.c_str(), gi.path == GameSelPath, ImGuiSelectableFlags_AllowDoubleClick))
+   {
+    GameSelPath = gi.path;
+
+    if(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) || ImGui::IsKeyPressed(ImGuiKey_Space) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown))
+     Launch(gi.path);
+   }
+   if(ImGui::IsItemFocused())
+    GameSelPath = gi.path;
+   ImGui::SetItemTooltip("%s", gi.path.c_str());
+   ImGui::PopID();
+  }
+
+  if(shown.empty())
+   Note(FolderGames.empty() ? "No games in this folder.  Check the folder and its filters under Manage folders." : "No game in the list matches the search.");
+  ImGui::PopFont();
+ }
+ ImGui::EndChild();
+
+ if(shots)
+ {
+  ImGui::SameLine();
+  if(ImGui::BeginChild("shots", ImVec2(0, -status_h), ImGuiChildFlags_Borders))
+  {
+   const float w = ImGui::GetContentRegionAvail().x;
+   const float h = (ImGui::GetContentRegionAvail().y - ImGui::GetStyle().ItemSpacing.y) * 0.5f;
+
+   if(GameSelPath.empty())
+    Note("Select a game to see its snapshots.");
+   else
+   {
+    const ShotTex* a = ShotFor(g.snap_a, GameSelPath);
+    const ShotTex* b = ShotFor(g.snap_b, GameSelPath);
+
+    if(!a && !b)
+     Note("No snapshot of this game in the snapshot folders.");
+    else
+    {
+     ShotImage(a, w, h);
+     ShotImage(b, w, h);
+    }
+   }
+  }
+  ImGui::EndChild();
+ }
+
+ // Count and selected game, clipped short of the Start game button
+ const float start_w = ImGui::CalcTextSize("Start game").x + ImGui::GetStyle().FramePadding.x * 2;
+ ImGui::AlignTextToFramePadding();
+ {
+  const size_t sl = GameSelPath.find_last_of("/\\");
+  const std::string sel = GameSelPath.empty() ? std::string("none") : ((sl == std::string::npos) ? GameSelPath : GameSelPath.substr(sl + 1));
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+
+  ImGui::PushClipRect(p, ImVec2(p.x + ImGui::GetContentRegionAvail().x - start_w - ImGui::GetStyle().ItemSpacing.x, p.y + ImGui::GetFrameHeight()), true);
+  ImGui::TextDisabled("Games in list: %zu%s    Game selected: %s", shown.size(), FolderCapped ? " (the first 20,000)" : "", sel.c_str());
+  ImGui::PopClipRect();
+ }
+ ImGui::SameLine(ImGui::GetContentRegionMax().x - start_w);
+ ImGui::BeginDisabled(GameSelPath.empty());
+ if(ImGui::Button("Start game"))
+  Launch(GameSelPath);
+ ImGui::EndDisabled();
+}
+
 static void LauncherGames(void)
 {
- const float foot_h = ImGui::GetFrameHeightWithSpacing() * (MT_LaunchError.empty() ? 1 : 3);
+ const float foot_h = ImGui::GetFrameHeightWithSpacing() * ((MT_LaunchError.empty() ? 2 : 4) + (OptionsError.empty() ? 0 : 1));
  const float recent_w = ImGui::GetContentRegionAvail().x * 0.4f;
 
  if(BrowseDirty)
@@ -2409,6 +3993,7 @@ static void LauncherGames(void)
  // Recent games
  ImGui::BeginChild("recent", ImVec2(recent_w, -foot_h), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
  ImGui::SeparatorText("Recent games");
+ ImGui::PushFont(nullptr, 16.0f * MT_ListFont);
  if(Recent.empty())
   Note("Games you start appear here.");
 
@@ -2426,19 +4011,46 @@ static void LauncherGames(void)
   }
   if(ImGui::Selectable(shown.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick))
   {
-   if(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) || ImGui::IsKeyPressed(ImGuiKey_Space))
+   if(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) || ImGui::IsKeyPressed(ImGuiKey_Space) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown))
     Launch(r);
   }
   ImGui::SetItemTooltip("%s\nDouble-click or Enter to start.", r.c_str());
   ImGui::PopID();
  }
+ ImGui::PopFont();
  ImGui::EndChild();
 
  ImGui::SameLine();
 
- // Folder browser
+ // Folder browser and game folders
  ImGui::BeginChild("browse", ImVec2(0, -foot_h), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
- ImGui::SeparatorText("Browse");
+ // The tab last used is selected on the first two drawings (ImGui settles a
+ // tab bar's selection a frame late); after that the tab clicked is kept.
+ static unsigned tab_draws = 0;
+ const bool settle = tab_draws < 2;
+
+ if(ImGui::BeginTabBar("gamestabs"))
+ {
+  for(int t = 0; t < 2; t++)
+  {
+   if(ImGui::BeginTabItem(t ? "Game folders" : "Browse", nullptr, (settle && GamesTab == t) ? ImGuiTabItemFlags_SetSelected : 0))
+   {
+    if(!settle && GamesTab != t)
+    {
+     GamesTab = t;
+     LauncherSave();
+    }
+    ImGui::EndTabItem();
+   }
+  }
+  ImGui::EndTabBar();
+ }
+ tab_draws += (tab_draws < 2);
+
+ if(GamesTab == 1)
+  LauncherFolderGames();
+ else
+ {
 
  ImGui::BeginDisabled(BrowseDir.empty());
  if(ImGui::Button("Up"))
@@ -2460,6 +4072,7 @@ static void LauncherGames(void)
  {
   std::string go_dir;
 
+  ImGui::PushFont(nullptr, 16.0f * MT_ListFont);
   for(size_t i = 0; i < BrowseList.size(); i++)
   {
    const BrowseEntry& e = BrowseList[i];
@@ -2467,10 +4080,10 @@ static void LauncherGames(void)
 
    ImGui::PushID((int)i);
    if(e.is_dir)
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.6f, 0.8f, 1.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, FolderColour());
    if(ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick))
    {
-    const bool activate = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) || ImGui::IsKeyPressed(ImGuiKey_Space);
+    const bool activate = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) || ImGui::IsKeyPressed(ImGuiKey_Space) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown);
 
     // A folder opens with one click; a game starts with a double-click or Enter.
     if(e.is_dir)
@@ -2486,13 +4099,34 @@ static void LauncherGames(void)
   if(BrowseList.empty() && BrowseError.empty())
    Note(BrowseAllFiles ? "This folder is empty." : "No folders or games here.  Tick \"Show every file\" to see everything.");
 
+  ImGui::PopFont();
+
   if(!go_dir.empty())
    GoToDir(go_dir);
  }
  ImGui::EndChild();
+ }
  ImGui::EndChild();
 
- // Footer
+ // Footer: additional options, faults, help
+ if(ImGui::Checkbox("Additional options", &UseOptions))
+ {
+  OptionsError.clear();
+  LauncherSave();
+ }
+ ImGui::SetItemTooltip("Settings for each game started while this is ticked, written as on Mednafen's command line:\n-pcfx.slend 239 -video.fs 1\nThey act like a per-game override file: only for those games, never saved.");
+ ImGui::SameLine();
+ ImGui::SetNextItemWidth(-FLT_MIN);
+ ImGui::BeginDisabled(!UseOptions);
+ ImGui::InputTextWithHint("##options", "-setting value -setting value", OptionsBuf, sizeof(OptionsBuf));
+ if(ImGui::IsItemDeactivatedAfterEdit())
+ {
+  OptionsError.clear();
+  LauncherSave();
+ }
+ ImGui::EndDisabled();
+ if(!OptionsError.empty())
+  ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", OptionsError.c_str());
  if(!MT_LaunchError.empty())
   ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", MT_LaunchError.c_str());
  ImGui::AlignTextToFramePadding();
@@ -2587,7 +4221,10 @@ static void MT_BuildUI(void)
 void Menu_MT_Draw(SDL_Window* window, int screen_w, int screen_h)
 {
  if(MT_Launcher)
+ {
   ApplyQueue(false);	// no game thread to do it
+  Input_MenuCaptureLauncherStep();
+ }
 
  if(!Menu_IsOpen())
   return;

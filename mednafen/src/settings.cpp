@@ -937,6 +937,34 @@ const std::vector<MDFNCS>* SettingsManager::GetSettings(void)
  return &CurrentSettings;
 }
 
+bool SettingsManager::SetOverride(const char *name, const char *value)
+{
+ MDFNCS *zesetting = FindSetting(name, true);
+
+ if(!zesetting)
+ {
+  MDFN_Notify(MDFN_NOTICE_ERROR, _("Unknown setting \"%s\""), name);
+  return false;
+ }
+
+ try
+ {
+  ValidateSetting(value, &zesetting->desc);
+ }
+ catch(std::exception &e)
+ {
+  MDFND_OutputNotice(MDFN_NOTICE_ERROR, e.what());
+  return false;
+ }
+
+ if(zesetting->game_override)
+  free(zesetting->game_override);
+
+ zesetting->game_override = strdup(value);
+
+ return true;
+}
+
 bool SettingsManager::Set(const char *name, const char *value, bool NetplayOverride)
 {
  MDFNCS *zesetting = FindSetting(name, true);

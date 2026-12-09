@@ -34,6 +34,7 @@ jobs:
           cp mednafen/COPYING mednafen/NOTICES_WINDOWS.txt dist/
           cp mednafen/src/drivers/LICENSE_*.txt dist/licenses/
           cp mednafen/src/drivers/imgui/LICENSE.txt dist/licenses/LICENSE_DEAR_IMGUI_MIT.txt
+          cp mednafen/src/drivers/stb/LICENSE.txt dist/licenses/LICENSE_STB_IMAGE_MIT_OR_PUBLIC_DOMAIN.txt
 
           # Licence files of the Fedora package each DLL comes from, and of
           # mingw64-gcc (its licence files also cover libstdc++, which is

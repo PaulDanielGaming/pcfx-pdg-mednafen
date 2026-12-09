@@ -43,6 +43,10 @@ Dear ImGui 1.93.1 (built-in menu)
   (c) 2014-2026 Omar Cornut. MIT licence.
   Text: licenses\LICENSE_DEAR_IMGUI_MIT.txt
 
+stb_image 2.30 (game list snapshots)
+  (c) 2017 Sean Barrett. MIT licence, or public domain, at your choice.
+  Text: licenses\LICENSE_STB_IMAGE_MIT_OR_PUBLIC_DOMAIN.txt
+
 GNU C++ standard library (linked into mednafen.exe)
   GPL version 3 with the GCC Runtime Library Exception.
   Text: licenses\mingw64-gcc (COPYING3 and COPYING.RUNTIME)

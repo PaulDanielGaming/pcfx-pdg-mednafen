@@ -1461,6 +1461,95 @@ PC-FX PDG Mednafen : change log
     21. Tags on the picture and the Diagnostics page table
     checked by screenshot.
 
+23. CHOOSE SYSTEMS (Dec 9 2026)
+================================================================
+  WHAT
+    A Choose systems page at the top of the menu's All settings
+    list: a tick box for each system and a List every system
+    button. With any system ticked, All settings lists only the
+    ticked systems. An unticked system is left out of the list
+    only; its games still load, and the system of the game
+    running is always listed.
+  SETTING
+    menu.systems    short names separated by spaces, as
+                    "pce pcfx"; empty (the default) lists every
+                    system.
+  CODE
+    drivers/menu.cpp (PageSystems, ShownSystems, the All
+    settings list), drivers/main.cpp (the setting).
+  TESTED (Linux)
+    On a build with NES, PC Engine and PC-FX: PC Engine (pce)
+    and PC-FX ticked, the list shows only those; menu.systems
+    saved as "pce pcfx" and read back on the next start; List
+    every system clears it.
+
+24. EVERY MEDNAFFE FUNCTION IN THE MENU (Dec 9 2026)
+================================================================
+  WHAT
+    Mednaffe's functions, from its source in this repository's
+    history (removed in 41c9c5c), added to the built-in menu:
+    Button mappings and hotkeys shown in words and set by a
+      press (keyboard with Ctrl, Alt or Shift for hotkeys, or a
+      pad control); + adds another; x clears; Escape cancels.
+      They take effect at once, during play too.
+    Controllers page: the pads found, with their IDs.
+    BIOS check page: each BIOS file found or not, and the known
+      good dump or not (Mednaffe's SHA-256 list).
+    Log page: Mednafen's messages, Copy all, Clear.
+    Game folders tab: saved folders with recursive, hide
+      extensions, filters and snapshot folders A and B; search;
+      game count; selected game; snapshots beside the list
+      (PNG or JPEG, stb_image 2.30).
+    Additional options: settings for each game started while
+      ticked, as per-game overrides, never saved.
+    Menu preferences page: size, colours (dark, light,
+      classic), explanations on or off, game list text size,
+      gamepad control (D-pad, A, B).
+    Choose systems page (section 23).
+    Browse button on path settings (a folder for
+      filesys.path_*, a file for the others); colour picker on
+      colour settings.
+    Not carried over: Mednaffe's own window size and position,
+    its window action on launch and its Open file dialogue.
+  SETTINGS
+    menu.theme, menu.tooltips, menu.list_font_scale,
+    menu.gamepad (restart), menu.systems.
+  CODE
+    drivers/menu.cpp (pages, mappings, pickers, game folders,
+    snapshots, options), drivers/input.cpp and input.h
+    (Input_MenuCapture*, Input_ReloadMappings), drivers/
+    Joystick.cpp and Joystick.h (GetCount, GetName), drivers/
+    imgui_gl.cpp and imgui_gl.h (snapshot textures), drivers/
+    main.cpp (Menu_Log, settings), mednafen.cpp,
+    mednafen-driver.h, settings.cpp and settings.h
+    (MDFNI_SetLaunchOverrides, SettingsManager::SetOverride),
+    drivers/stb/ (stb_image.h and its licence).
+  TESTED (Linux, a build with NES, PC Engine and PC-FX)
+    Choose systems: ticks saved to menu.systems and read back on
+      the next start; unticked systems left out of the list.
+    Mappings in the game list and during Far East of Eden: Set,
+      +, x and Escape; command.save_state set to Shift+F7 during
+      play: F5 no longer saved, Shift+F7 did, and no state was
+      saved while the keys were still held.
+    Controllers (no pad present), BIOS check (the PC-FX BIOS the
+      known dump, the others not found), Log, Menu preferences
+      (light theme, list text size).
+    Game folders: recursive on and off, filters, hide extensions,
+      search, Rescan, Manage folders (add, move, remove), PNG and
+      JPEG snapshots from folders A and B, Start game.
+    Additional options: -pcfx.slend 200 used by the game started
+      (logged as an additional option), mednafen.cfg unchanged.
+    Browse: pcfx.bios chosen in the firmware folder, kept as
+      pcfx.rom.  Colour: fps.textcolor typed as 00FF0080, saved as
+      0x8000FF00.
+    Four Hudson replays: reports as before (Queen of Queens 4
+      STRIP CORRUPT and 2 STRIP MISSING, run beside the previous
+      build with the same frames).
+    Windows build compiles.
+  NOT TESTED
+    A mapping set by a pad press, and moving through the menu
+    with a gamepad: no controller in the test environment.
+
 ================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------
