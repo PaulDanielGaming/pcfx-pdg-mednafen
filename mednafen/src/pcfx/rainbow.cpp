@@ -671,7 +671,12 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
     // before its data is in KRAM (information only); after a strip has been found it is a fault in the
     // stream.
     if(HWCheck_On() && !hw_was_garbage)
-     HWCheck_Report(hw_strip ? HWC_NO_STRIP : HWC_NO_DATA, "strip %u of the transfer: no strip header within 512 bytes; the search ended at KRAM byte 0x%05x", (unsigned)hw_strip + 1, (unsigned)(KING_RB_ReadPos() & 0x7FFFF));
+    {
+     if(hw_strip)
+      HWCheck_Report(HWC_NO_STRIP, "strip %u of the movie frame was not found within 512 bytes of strip %u [search ended at video memory byte 0x%05x]", (unsigned)hw_strip + 1, (unsigned)hw_strip, (unsigned)(KING_RB_ReadPos() & 0x7FFFF));
+     else
+      HWCheck_Report(HWC_NO_DATA, "no movie data at the start of the frame [search ended at video memory byte 0x%05x]", (unsigned)(KING_RB_ReadPos() & 0x7FFFF));
+    }
     FXDBG("Garbage data.");
     GarbageData = true;
     //printf("Dooom: %d\n");
@@ -690,7 +695,7 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
     // place is taken from the capture (black); strict mode leaves the strip out of the picture.
     if(hw_hdr_pos & 1)
     {
-     HWCheck_Report(HWC_ODD_STRIP, "strip %u of the transfer starts on odd KRAM byte 0x%05x (type %02x, size %d)", (unsigned)hw_strip + 1, (unsigned)(hw_hdr_pos & 0x7FFFF), block_type, (int)hw_size);
+     HWCheck_Report(HWC_ODD_STRIP, "strip %u of the movie frame starts on an odd byte of video memory [byte 0x%05x, type %02x, %d bytes]", (unsigned)hw_strip + 1, (unsigned)(hw_hdr_pos & 0x7FFFF), block_type, (int)hw_size);
      hw_blank |= HWCheck_Strict();
     }
 
@@ -698,7 +703,7 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
     // to cause a fault: Hudson's Battle Heat has strips up to 3,256 bytes and Zenki FX up to 3,062, and both
     // play cleanly.
     if(hw_size > HW_BIG_STRIP)
-     HWCheck_Report(HWC_BIG_STRIP, "strip %u of the transfer at KRAM byte 0x%05x has size %d (largest on Hudson's Far East of Eden disc %d)", (unsigned)hw_strip + 1, (unsigned)(hw_hdr_pos & 0x7FFFF), (int)hw_size, (int)HW_BIG_STRIP);
+     HWCheck_Report(HWC_BIG_STRIP, "strip %u of the movie frame is %d bytes, over the %d of the largest on Hudson's Far East of Eden [video memory byte 0x%05x]", (unsigned)hw_strip + 1, (int)hw_size, (int)HW_BIG_STRIP, (unsigned)(hw_hdr_pos & 0x7FFFF));
 
     // No zero byte after the transfer's last strip.
     // Console basis: GhostWing FX r33 to r35 (2026-12-05).  Frames whose packet filled its 10,240-byte
@@ -710,7 +715,7 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
     // frames of the film's untaken takes that the fix had not reached; this check finds them.
     if(LastBlock && KING_RB_Peek(hw_hdr_pos, 2 + hw_size))
     {
-     HWCheck_Report(HWC_STRIP_TAIL, "last strip (%u of the transfer) ends at KRAM byte 0x%05x with no zero byte after it (next byte %02x)", (unsigned)hw_strip + 1, (unsigned)((hw_hdr_pos + 2 + hw_size) & 0x7FFFF), KING_RB_Peek(hw_hdr_pos, 2 + hw_size));
+     HWCheck_Report(HWC_STRIP_TAIL, "the movie frame's last strip (strip %u) has no zero byte after it [ends at video memory byte 0x%05x, next byte %02x]", (unsigned)hw_strip + 1, (unsigned)((hw_hdr_pos + 2 + hw_size) & 0x7FFFF), KING_RB_Peek(hw_hdr_pos, 2 + hw_size));
      hw_blank |= HWCheck_Strict();
     }
 
@@ -723,7 +728,7 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
     if(!hw_race_reported && KING_DMAPending(hw_xfer_start, hw_hdr_pos + 2 + hw_size, &hw_dma_word))
     {
      hw_race_reported = true;
-     HWCheck_Report(HWC_DECODE_RACE, "strip %u of the transfer (KRAM byte 0x%05x, size %d) decoded while the CD DMA still has to write it: DMA at KRAM word 0x%05x, transfer from word 0x%05x", (unsigned)hw_strip + 1, (unsigned)(hw_hdr_pos & 0x7FFFF), (int)hw_size, (unsigned)hw_dma_word, (unsigned)((hw_xfer_start >> 1) & 0x3FFFF));
+     HWCheck_Report(HWC_DECODE_RACE, "strip %u of the movie frame was decoded before the disc finished loading it [disc data has reached video memory word 0x%05x; frame starts at word 0x%05x; strip at byte 0x%05x, %d bytes]", (unsigned)hw_strip + 1, (unsigned)hw_dma_word, (unsigned)((hw_xfer_start >> 1) & 0x3FFFF), (unsigned)(hw_hdr_pos & 0x7FFFF), (int)hw_size);
     }
    }
 
@@ -1063,8 +1068,8 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
      // repair catches, the console showed a thin seam and a skip, Mednafen without the repair a band of
      // coloured noise.  The repair above is unchanged by pcfx.hwcheck.
      if(HWCheck_On() && condemned)
-      HWCheck_Report(HWC_STRIP_SHORT, "strip %u of the transfer (KRAM byte 0x%05x, size %d): %s%s%s, ran %d bytes short", (unsigned)hw_strip + 1, (unsigned)(hw_hdr_pos & 0x7FFFF), (int)hw_size,
-	(first_bad >= 0) ? "picture decodes as noise" : "", ((first_bad >= 0) && starved) ? " and " : "", starved ? "data ran out" : "", (int)rb_starve_bytes);
+      HWCheck_Report(HWC_STRIP_SHORT, "strip %u of the movie frame is corrupt: %s%s%s [video memory byte 0x%05x, %d bytes, %d bytes short]", (unsigned)hw_strip + 1,
+	(first_bad >= 0) ? "its picture decodes as noise" : "", ((first_bad >= 0) && starved) ? " and " : "", starved ? "its data ran out" : "", (unsigned)(hw_hdr_pos & 0x7FFFF), (int)hw_size, (int)rb_starve_bytes);
 
      if(RB_FIX_NOISY_COLUMNS && condemned && rb_row_cache_valid[row])
      {

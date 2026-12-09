@@ -150,21 +150,42 @@ static const unsigned HWCHECK_LOG_PER_SEC = 20;		// log lines per rule per secon
 
 static const struct
 {
- const char* key;	// in the log
- const char* tag;	// on screen
+ const char* tag;	// on screen and in the log
  bool on_screen;	// false: log only (information, fires on Hudson's own discs too)
+ const char* console;	// what the console does, written to the log the first time the check fires
+ const char* fix;	// what to change in the disc
 } HWCheck_Rules[HWC_COUNT] =
 {
- { "odd_strip",      "ODD STRIP",      true },
- { "strip_tail",     "STRIP TAIL",     true },
- { "big_strip",      "BIG STRIP",      false },
- { "strip_short",    "STRIP SHORT",    true },
- { "no_strip",       "NO STRIP",       true },
- { "no_data",        "NO DATA",        false },
- { "rotation_slots", "ROTATION SLOTS", true },
- { "vdc_early_read", "VDC EARLY READ", false },
- { "cd_wait",        "CD WAIT",        false },
- { "decode_race",    "DECODE RACE",    true },
+ { "STRIP MISALIGNED", true,
+   "the console shows this strip black (Far East of Eden patch r5).",
+   "pad every movie strip to an even size, so that each strip starts on an even byte." },
+ { "NO END GAP", true,
+   "the console shows the frame's bottom strip black (GhostWing FX r33 to r35, R40 Mission 2).",
+   "re-encode so that every movie frame leaves 16 or more zero bytes after its last strip." },
+ { "LARGE STRIP", false,
+   "information only: Hudson's Battle Heat and Zenki FX have strips up to 3,256 bytes and play cleanly.",
+   "none needed." },
+ { "STRIP CORRUPT", true,
+   "the console shows a thin seam and skips the strip (Queen of Queens).",
+   "re-encode the frame, and check that its data reaches video memory whole." },
+ { "STRIP MISSING", true,
+   "the rest of the frame is not shown.",
+   "re-encode the frame, and check that its data reaches video memory whole." },
+ { "MOVIE NOT READY", false,
+   "information only: Hudson's discs do this as a movie starts and play cleanly.",
+   "none needed if it happens only as a movie starts." },
+ { "ROTATION UNDER 8 SLOTS", true,
+   "the console does not draw the rotated layer at all (GhostWing FX giant test).",
+   "give the rotated BG0 all 8 fetch slots of its video memory bank." },
+ { "EARLY VRAM READ", false,
+   "information only: Zenki FX patch r7 read wrong data on the console; Hudson's Zenki reads up to 8 clocks early and plays cleanly.",
+   "wait longer between setting the read address and reading." },
+ { "LONG DISC WAIT", false,
+   "information only: a timing reference to set against a console capture.",
+   "none needed, unless the game stalls or loses sync here." },
+ { "FRAME NOT LOADED", true,
+   "not yet confirmed on the console; the strip would show partly new and partly old data, or nothing.",
+   "keep the disc reads further ahead of the movie, and show a frame only once its read has finished." },
 };
 
 static const char* HWCheck_ModeName(void)
@@ -181,7 +202,10 @@ static void HWCheck_OpenLog(void)
  {
   HWCheck_LogPath = MDFN_GetBaseDirectory() + PSS + "pcfx_hwcheck.log";
   HWCheck_Log.reset(new FileStream(HWCheck_LogPath, FileStream::MODE_WRITE));
-  HWCheck_Log->print_format("PC-FX PDG Mednafen hardware check log\nGame: %s\nMode: %s\nStarted at frame %u\n\n", MDFNGameInfo->name.c_str(), HWCheck_ModeName(), HWCheck_Frame);
+  HWCheck_Log->print_format("PC-FX PDG Mednafen hardware check log\nGame: %s\nMode: %s\nStarted at frame %u\n\n"
+	"Each line gives the frame, the check, what happened and, in brackets, the technical details.\n"
+	"The first time a check fires, the two lines under it say what the console does and how to fix it.\n"
+	"Checks marked information also fire on Hudson's own discs; they are there for reference.\n\n", MDFNGameInfo->name.c_str(), HWCheck_ModeName(), HWCheck_Frame);
   HWCheck_Log->flush();
  }
  catch(std::exception& e)
@@ -200,7 +224,7 @@ static void HWCheck_CloseLog(void)
  {
   HWCheck_Log->print_format("\nSummary at frame %u (mode %s)\n", HWCheck_Frame, HWCheck_ModeName());
   for(unsigned r = 0; r < HWC_COUNT; r++)
-   HWCheck_Log->print_format("  %-15s %8llu%s\n", HWCheck_Rules[r].key, (unsigned long long)HWCheck_Count[r], HWCheck_Rules[r].on_screen ? "" : "  (information)");
+   HWCheck_Log->print_format("  %-22s %8llu%s\n", HWCheck_Rules[r].tag, (unsigned long long)HWCheck_Count[r], HWCheck_Rules[r].on_screen ? "" : "  (information)");
   HWCheck_Log->close();
  }
  catch(std::exception& e)
@@ -239,7 +263,7 @@ void HWCheck_Report(unsigned rule, const char* format, ...)
  }
  HWCheck_LogN[rule]++;
 
- char buf[256];
+ char buf[512];
  va_list ap;
 
  va_start(ap, format);
@@ -250,10 +274,12 @@ void HWCheck_Report(unsigned rule, const char* format, ...)
  {
   if(HWCheck_Unlisted[rule])
   {
-   HWCheck_Log->print_format("frame %8u  %-15s (%llu more since the last line, over the limit of %u a second)\n", HWCheck_Frame, HWCheck_Rules[rule].key, (unsigned long long)HWCheck_Unlisted[rule], HWCHECK_LOG_PER_SEC);
+   HWCheck_Log->print_format("frame %8u  %s: %llu more since the last line, over the limit of %u a second\n", HWCheck_Frame, HWCheck_Rules[rule].tag, (unsigned long long)HWCheck_Unlisted[rule], HWCHECK_LOG_PER_SEC);
    HWCheck_Unlisted[rule] = 0;
   }
-  HWCheck_Log->print_format("frame %8u  %-15s %s\n", HWCheck_Frame, HWCheck_Rules[rule].key, buf);
+  HWCheck_Log->print_format("frame %8u  %s: %s\n", HWCheck_Frame, HWCheck_Rules[rule].tag, buf);
+  if(HWCheck_Count[rule] == 1)
+   HWCheck_Log->print_format("                Console: %s\n                Fix: %s\n", HWCheck_Rules[rule].console, HWCheck_Rules[rule].fix);
  }
  catch(std::exception& e)
  {
@@ -272,7 +298,7 @@ void HWCheck_Report(unsigned rule, const char* format, ...)
 static void HWCheck_VDCEarlyRead(const unsigned chip, const int32 early)
 {
  if(HWCheck_On())
-  HWCheck_Report(HWC_VDC_EARLY_READ, "HuC6270-%c VRR read %d CPU clocks before the word set by MARR is ready, raster %u", 'A' + chip, (int)early, (unsigned)KING_RasterCounter());
+  HWCheck_Report(HWC_VDC_EARLY_READ, "HuC6270-%c video memory read came %d CPU clocks before the word asked for was ready [VRR read after MARR, line %u]", 'A' + chip, (int)early, (unsigned)KING_RasterCounter());
 }
 
 // The tags of rules that fired in the last 3 s, each on a black box in a corner of the picture
@@ -297,7 +323,7 @@ static void HWCheck_EndFrame(EmulateSpecStruct* espec)
    if(!HWCheck_Rules[r].on_screen || !HWCheck_Last[r] || (HWCheck_Frame + 1 - HWCheck_Last[r]) > HWCHECK_TAG_FRAMES)
     continue;
 
-   trio_snprintf(txt[n], sizeof(txt[n]), "HW %s x%u", HWCheck_Rules[r].tag, HWCheck_Tag[r]);
+   trio_snprintf(txt[n], sizeof(txt[n]), "%s x%u", HWCheck_Rules[r].tag, HWCheck_Tag[r]);
    n++;
   }
 
@@ -347,7 +373,7 @@ static void HWCheck_EndFrame(EmulateSpecStruct* espec)
 static void HWCheck_CDWait(uint32 sa, uint32 sc, double total_ms, double seek_ms, double reset_ms, double spin_ms)
 {
  if(total_ms >= 2000)
-  HWCheck_Report(HWC_CD_WAIT, "read of %u sectors at LBA %u waits %.0f ms (seek %.0f, after reset %.0f, spin-up %.0f)", (unsigned)sc, (unsigned)sa, total_ms, seek_ms, reset_ms, spin_ms);
+  HWCheck_Report(HWC_CD_WAIT, "disc read of %u sectors at sector %u waited %.0f ms [seek %.0f, after drive reset %.0f, spin-up %.0f]", (unsigned)sc, (unsigned)sa, total_ms, seek_ms, reset_ms, spin_ms);
 }
 
 static void HWCheck_ReadSettings(void)
@@ -409,7 +435,7 @@ static void HWCheck_Stop(void)
    {
     if(!any)
      MDFN_printf(_("Hardware checks (pcfx.hwcheck %s):\n"), HWCheck_ModeName());
-    MDFN_printf("  %s: %llu\n", HWCheck_Rules[r].key, (unsigned long long)HWCheck_Count[r]);
+    MDFN_printf("  %s: %llu\n", HWCheck_Rules[r].tag, (unsigned long long)HWCheck_Count[r]);
     any = true;
    }
   if(!any)

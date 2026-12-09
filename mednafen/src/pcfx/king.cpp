@@ -2338,7 +2338,7 @@ static bool RotationSlotsShort(void)
  if(reported_frame != HWCheck_Frame)
  {
   reported_frame = HWCheck_Frame;
-  HWCheck_Report(HWC_ROTATION_SLOTS, "rotated BG0 has %u of the 8 fetch slots of KRAM bank %c (CG at word 0x%05x), raster %u; microprogram %03x %03x %03x %03x %03x %03x %03x %03x",
+  HWCheck_Report(HWC_ROTATION_SLOTS, "rotated background BG0 has %u of the 8 fetch slots of its video memory bank %c [CG at word 0x%05x, line %u, microprogram %03x %03x %03x %03x %03x %03x %03x %03x]",
 	slots, base ? 'B' : 'A', (unsigned)(king->BGCGAddr[0] * 1024), (unsigned)fx_vce.raster_counter,
 	king->MPROGData[base + 0], king->MPROGData[base + 1], king->MPROGData[base + 2], king->MPROGData[base + 3],
 	king->MPROGData[base + 4], king->MPROGData[base + 5], king->MPROGData[base + 6], king->MPROGData[base + 7]);

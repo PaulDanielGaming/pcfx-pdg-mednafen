@@ -1908,42 +1908,44 @@ static void PageDiagnostics(void)
  }
  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
  ImGui::TextWrapped("Log: %s", (MDFN_GetBaseDirectory() + PSS + "pcfx_hwcheck.log").c_str());
- ImGui::TextWrapped("The log starts afresh each time a game is loaded and ends with a count for each check.  Checks marked log only write to the log and show no tag.");
+ ImGui::TextWrapped("The log starts afresh each time a game is loaded.  Each line says what happened, with the technical details in brackets; the first time a check fires, the log adds what the console does and how to fix it.  It ends with a count for each check.  Checks marked log only write to the log and show no tag on the picture.");
  ImGui::PopStyleColor();
 
  Heading("What each check looks for");
 
- static const char* const rows[][4] =
+ static const char* const rows[][5] =
  {
-  { "ODD STRIP", "A movie strip starting on an odd byte.", "Far East of Eden patch r5: black bars in re-encoded frames.", "Strip not shown" },
-  { "STRIP TAIL", "No zero byte after a movie frame's last strip.", "GhostWing FX r33 to r35, and R40 Mission 2: bottom strip black for a frame.", "Strip not shown" },
-  { "BIG STRIP", "A movie strip over 2,844 bytes, the largest on Far East of Eden (log only).", "Information: Battle Heat and Zenki have strips up to 3,256 bytes that play cleanly.", "Log only" },
-  { "STRIP SHORT", "A movie strip whose data loses its place or runs out.", "Queen of Queens: a thin seam and a skip (Mednafen showed confetti).", "Report only" },
-  { "NO STRIP", "No movie strip header after earlier strips of a frame.", "Queen of Queens: next to the strips that lose their place.  Mednafen blanks the rest of the frame.", "Report only" },
-  { "NO DATA", "No movie strip header at the start of a frame (log only).", "Information: Hudson's discs do this as a movie starts.", "Log only" },
-  { "ROTATION SLOTS", "A rotated BG0 without all eight fetch slots of its memory bank.", "GhostWing FX giant test: the console drew nothing of it.", "Plane not drawn" },
-  { "VDC EARLY READ", "A video memory read before the word set by its address is ready (log only).", "Zenki FX patch r7: character select names stayed Japanese.  Hudson's Zenki reads up to 8 clocks early and plays cleanly, so the failing margin is not known yet.", "Log only" },
-  { "CD WAIT", "A disc read that waits 2 seconds or more (log only).", "Information: Hudson's discs wait this long after an idle too.", "Log only" },
-  { "DECODE RACE", "A movie strip decoded before the CD has finished writing it into memory.", "GhostWing FX R40: one frame as Mission 2's film starts.  Not yet seen on the console.", "Report only" },
+  { "STRIP MISALIGNED", "A movie strip starts on an odd byte of video memory.", "That strip shows black (Far East of Eden patch r5).", "Pad every strip to an even size.", "Strip not shown" },
+  { "NO END GAP", "A movie frame has no zero byte after its last strip.", "The bottom strip shows black for that frame (GhostWing FX r33 to r35, R40 Mission 2).", "Leave 16 or more zero bytes after every frame's last strip.", "Strip not shown" },
+  { "STRIP CORRUPT", "A movie strip's data loses its place or runs short.", "A thin seam, and the strip skips (Queen of Queens).", "Re-encode the frame; check its data reaches memory whole.", "Report only" },
+  { "STRIP MISSING", "A movie strip is missing partway through a frame.", "The rest of the frame is not shown (Queen of Queens).", "Re-encode the frame; check its data reaches memory whole.", "Report only" },
+  { "FRAME NOT LOADED", "A movie frame is shown before the disc has finished loading it into video memory.", "Not confirmed yet.  The strip would show part new and part old data.  GhostWing FX R40: the first frame of Mission 2's film.", "Read further ahead; show a frame only once its read has finished.", "Report only" },
+  { "ROTATION UNDER 8 SLOTS", "A rotated BG0 has fewer than all 8 fetch slots of its video memory bank.", "The rotated layer is not drawn at all (GhostWing FX giant test).", "Give the rotated layer all 8 slots of its bank.", "Layer not drawn" },
+  { "LARGE STRIP", "Information: a movie strip over 2,844 bytes, the largest on Far East of Eden.", "Battle Heat and Zenki have strips up to 3,256 bytes that play cleanly.", "None needed.", "Log only" },
+  { "MOVIE NOT READY", "Information: no movie data at the start of a frame.", "Hudson's discs do this as a movie starts.", "None needed if only at a movie's start.", "Log only" },
+  { "EARLY VRAM READ", "Information: a video memory read a few clocks before the word is ready.", "Zenki FX patch r7 read wrong data.  Hudson's Zenki reads up to 8 clocks early and plays cleanly.", "Wait longer between setting the address and reading.", "Log only" },
+  { "LONG DISC WAIT", "Information: a disc read that waits 2 seconds or more.", "Hudson's discs wait this long after an idle too.", "None needed unless the game stalls there.", "Log only" },
  };
 
- if(ImGui::BeginTable("hwrules", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_PadOuterX))
+ if(ImGui::BeginTable("hwrules", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_PadOuterX))
  {
-  ImGui::TableSetupColumn("Tag", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("ROTATION SLOTS").x);
-  ImGui::TableSetupColumn("Looks for", ImGuiTableColumnFlags_WidthStretch, 0.40f);
-  ImGui::TableSetupColumn("Found on the console", ImGuiTableColumnFlags_WidthStretch, 0.40f);
-  ImGui::TableSetupColumn("Strict", ImGuiTableColumnFlags_WidthStretch, 0.20f);
+  ImGui::TableSetupColumn("Tag", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("ROTATION UNDER").x);
+  ImGui::TableSetupColumn("What happened", ImGuiTableColumnFlags_WidthStretch, 0.30f);
+  ImGui::TableSetupColumn("On the console", ImGuiTableColumnFlags_WidthStretch, 0.30f);
+  ImGui::TableSetupColumn("How to fix it", ImGuiTableColumnFlags_WidthStretch, 0.25f);
+  ImGui::TableSetupColumn("Strict", ImGuiTableColumnFlags_WidthStretch, 0.15f);
   ImGui::TableHeadersRow();
   for(auto const& r : rows)
   {
    ImGui::TableNextRow();
-   for(int c = 0; c < 4; c++)
+   for(int c = 0; c < 5; c++)
    {
     ImGui::TableSetColumnIndex(c);
     if(c == 0)
-     ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", r[c]);
-    else
-     ImGui::TextWrapped("%s", r[c]);
+     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
+    ImGui::TextWrapped("%s", r[c]);
+    if(c == 0)
+     ImGui::PopStyleColor();
    }
   }
   ImGui::EndTable();

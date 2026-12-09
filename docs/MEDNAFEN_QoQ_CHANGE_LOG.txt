@@ -1424,6 +1424,43 @@ PC-FX PDG Mednafen : change log
     refilling memory behind the frame) and once at Queen of
     Queens' known defect; the per-word DMA record removed both.
 
+22. CHECK NAMES AND LOG WORDING (Dec 9 2026)
+================================================================
+  WHAT
+    Each check renamed to say what went wrong, and each log line
+    rewritten to say what happened, with the technical details
+    in brackets. The first time a check fires, the log adds what
+    the console does and how to fix it. The on-screen tags drop
+    the "HW" prefix. The Diagnostics page table has columns for
+    what happened, the console's result, the fix and strict.
+    The log header explains the line format.
+  NAMES (old, new)
+    ODD STRIP        STRIP MISALIGNED
+    STRIP TAIL       NO END GAP
+    STRIP SHORT      STRIP CORRUPT
+    NO STRIP         STRIP MISSING
+    DECODE RACE      FRAME NOT LOADED
+    ROTATION SLOTS   ROTATION UNDER 8 SLOTS
+    BIG STRIP        LARGE STRIP (information)
+    NO DATA          MOVIE NOT READY (information)
+    VDC EARLY READ   EARLY VRAM READ (information)
+    CD WAIT          LONG DISC WAIT (information)
+    Sections 20 and 21 use the old names.
+  CODE
+    pcfx.cpp (rule table with the console result and fix, log
+    lines, tags), rainbow.cpp, king.cpp (messages),
+    drivers/menu.cpp (table), README section 13.
+  TESTED (Linux)
+    Every check's new line, with its console and fix lines,
+    seen in a log: STRIP MISALIGNED (Far East of Eden r5), NO
+    END GAP and FRAME NOT LOADED (GhostWing Mission 2 diagnostic
+    disc A), ROTATION UNDER 8 SLOTS (giant test 3), STRIP
+    CORRUPT, STRIP MISSING, MOVIE NOT READY and LONG DISC WAIT
+    (Queen of Queens replay), LARGE STRIP and EARLY VRAM READ
+    (Zenki FX replay). The counts on the replays match section
+    21. Tags on the picture and the Diagnostics page table
+    checked by screenshot.
+
 ================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------
