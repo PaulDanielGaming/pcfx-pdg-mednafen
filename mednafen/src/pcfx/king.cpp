@@ -730,6 +730,46 @@ uint8 KING_RB_Peek(uint32 pos, uint32 offset)
  return king->RainbowPagePtr[(p >> 1) & 0x3FFFF] >> ((p & 1) * 8);
 }
 
+// HWC_DECODE_RACE.  Each KRAM word records which arming of the SCSI DMA last wrote it.  At the
+// start of a RAINBOW transfer KING_HWTransferStart notes whether the DMA armed now wrote the
+// transfer's first word before RAINBOW read it: the frame is being loaded by that read.
+// KING_DMAPending is then true when that DMA, still armed, writes the KRAM page and half RAINBOW
+// reads and its next word lies after from_byte and before to_byte (byte positions as
+// KING_RB_ReadPos): RAINBOW is about to decode part of the frame the CD has not written yet.
+// A DMA that only refills memory behind a frame RAINBOW has already started on (Hudson's Zenki
+// FX) is not a race.  RAINBOW's reads and the DMA's writes both wrap within one 0x20000-word half
+// of KRAM, so the range is taken within that half.  *dma_word is the DMA's next KRAM word.
+static uint32 HWDMAArm;			// arming count of the SCSI DMA (register 0x0B writes)
+static uint32 HWDMAStamp[2][0x40000];	// per KRAM page and word: the arming that last wrote it
+static bool HWXferLoading;		// the current transfer's first word came from the armed DMA
+
+void KING_HWTransferStart(uint32 from_byte)
+{
+ const unsigned page = (king->PageSetting & 0x1000) ? 1 : 0;
+
+ HWXferLoading = HWDMAArm && HWDMAStamp[page][(from_byte >> 1) & 0x3FFFF] == HWDMAArm;
+}
+
+bool KING_DMAPending(uint32 from_byte, uint32 to_byte, uint32* dma_word)
+{
+ if(!(king->DMAStatus & 0x1) || !HWXferLoading || king->DMAPagePtr != king->RainbowPagePtr)
+  return false;
+
+ const uint32 w = king->DMATransferAddr & 0x3FFFF;
+ const uint32 a = (from_byte >> 1) & 0x3FFFF;
+ const uint32 b = (to_byte >> 1) & 0x3FFFF;
+
+ *dma_word = w;
+
+ if((w ^ a) & 0x20000)
+  return false;
+
+ const uint32 dw = (w - a) & 0x1FFFF;	// DMA's distance past the transfer start
+ const uint32 db = (b - a) & 0x1FFFF;	// strip end's distance past the transfer start
+
+ return dw > 0 && dw < db;
+}
+
 uint32 KING_RasterCounter(void)
 {
  return fx_vce.raster_counter;
@@ -875,7 +915,10 @@ static void DoRealDMA(uint8 db, bool store = true)
  else
  {
   if(store)
+  {
    king->DMAPagePtr[king->DMATransferAddr & 0x3FFFF] = king->DMALatch | (db << 8);
+   HWDMAStamp[king->PageSetting & 1][king->DMATransferAddr & 0x3FFFF] = HWDMAArm;
+  }
   king->DMATransferAddr = ((king->DMATransferAddr + 1) & 0x1FFFF) | (king->DMATransferAddr & 0x20000);
   king->DMATransferSize = (king->DMATransferSize - 2) & 0x3FFFF;
   if(!king->DMATransferSize)
@@ -1776,6 +1819,7 @@ void KING_Write16(const v810_timestamp_t timestamp, uint32 A, uint16 V)
 			   RedoKINGIRQCheck();
 
 			   king->DMATransferFlipFlop = 0;
+			   HWDMAArm++;
 
 			   KINGDBG("SCSI DMA: %04x, dest=%06x, page=%d, size=%06x(16-bit words)\n", V, king->DMATransferAddr, king->PageSetting & 1, king->DMATransferSize >> 1);
 

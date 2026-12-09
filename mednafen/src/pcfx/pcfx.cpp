@@ -164,6 +164,7 @@ static const struct
  { "rotation_slots", "ROTATION SLOTS", true },
  { "vdc_early_read", "VDC EARLY READ", false },
  { "cd_wait",        "CD WAIT",        false },
+ { "decode_race",    "DECODE RACE",    true },
 };
 
 static const char* HWCheck_ModeName(void)

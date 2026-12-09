@@ -1387,6 +1387,43 @@ PC-FX PDG Mednafen : change log
     What an early VRR read returns on the console; the console's
     minimum gap after a transfer's last strip between 1 and 16.
 
+21. DECODE RACE CHECK; GHOSTWING MISSION 2 (Dec 8 2026)
+================================================================
+  WHAT
+    One more check, tagged, report only:
+    DECODE RACE     RAINBOW decodes a strip the CD's SCSI DMA has
+                    not finished writing: the DMA read that wrote
+                    the frame's first word is still under way and
+                    its next word lies between the frame's start
+                    and the strip's end. Each KRAM word records
+                    which DMA read last wrote it. A DMA refilling
+                    memory behind a frame already being decoded
+                    (Hudson's Zenki FX) is not counted.
+  GHOSTWING FX MISSION 2
+    The console flashed the film's bottom strip black in R40's
+    Mission 2. Mission 2 diagnostic disc A (R40's film) in report
+    mode: STRIP TAIL in Mission 2; the flagged frames in KRAM
+    match the disc at file frames 7,254 and 7,266. Cause: the r36
+    fix (GhostWing tools/refit.py) goes by the header's frame
+    count, 7,200 for Mission 2, while the disc holds 14,400 (a
+    high and a low take a round). 162 frames of R40 and 127 of
+    R41c end with no zero byte. DECODE RACE fired once at the
+    start of Mission 2's film in five of eight runs; whether the
+    read is late depends on its timing.
+  CODE
+    pcfx/hwcheck.h, pcfx.cpp (the rule), king.cpp and king.h
+    (KING_DMAPending, KING_HWTransferStart, the per-word DMA
+    record in DoRealDMA), rainbow.cpp (race check, transfer
+    start), drivers/menu.cpp (one row).
+  TESTED (Linux)
+    Disc A: STRIP TAIL and DECODE RACE as above.
+    Hudson replays (Queen of Queens Disc A, Far East of Eden,
+    Battle Heat, Zenki FX): Queen of Queens 4 STRIP SHORT and 2
+    NO STRIP as before, nothing tagged on the other three; DECODE
+    RACE on none. A first version of DECODE RACE fired on Zenki (reads wrapping within a KRAM half, and a DMA
+    refilling memory behind the frame) and once at Queen of
+    Queens' known defect; the per-word DMA record removed both.
+
 ================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------

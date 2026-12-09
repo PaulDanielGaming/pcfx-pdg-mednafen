@@ -101,6 +101,8 @@ uint8 KING_RB_Fetch();
 uint32 KING_RB_ReadPos(void);
 uint8 KING_RB_Peek(uint32 pos, uint32 offset);
 uint32 KING_RasterCounter(void);
+bool KING_DMAPending(uint32 from_byte, uint32 to_byte, uint32* dma_word);
+void KING_HWTransferStart(uint32 from_byte);
 
 void KING_SetLayerEnableMask(uint64 mask);
 

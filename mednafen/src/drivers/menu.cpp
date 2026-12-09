@@ -1916,7 +1916,7 @@ static void PageDiagnostics(void)
  static const char* const rows[][4] =
  {
   { "ODD STRIP", "A movie strip starting on an odd byte.", "Far East of Eden patch r5: black bars in re-encoded frames.", "Strip not shown" },
-  { "STRIP TAIL", "No zero byte after a movie frame's last strip.", "GhostWing FX r33 to r35: bottom strip black for a frame.", "Strip not shown" },
+  { "STRIP TAIL", "No zero byte after a movie frame's last strip.", "GhostWing FX r33 to r35, and R40 Mission 2: bottom strip black for a frame.", "Strip not shown" },
   { "BIG STRIP", "A movie strip over 2,844 bytes, the largest on Far East of Eden (log only).", "Information: Battle Heat and Zenki have strips up to 3,256 bytes that play cleanly.", "Log only" },
   { "STRIP SHORT", "A movie strip whose data loses its place or runs out.", "Queen of Queens: a thin seam and a skip (Mednafen showed confetti).", "Report only" },
   { "NO STRIP", "No movie strip header after earlier strips of a frame.", "Queen of Queens: next to the strips that lose their place.  Mednafen blanks the rest of the frame.", "Report only" },
@@ -1924,6 +1924,7 @@ static void PageDiagnostics(void)
   { "ROTATION SLOTS", "A rotated BG0 without all eight fetch slots of its memory bank.", "GhostWing FX giant test: the console drew nothing of it.", "Plane not drawn" },
   { "VDC EARLY READ", "A video memory read before the word set by its address is ready (log only).", "Zenki FX patch r7: character select names stayed Japanese.  Hudson's Zenki reads up to 8 clocks early and plays cleanly, so the failing margin is not known yet.", "Log only" },
   { "CD WAIT", "A disc read that waits 2 seconds or more (log only).", "Information: Hudson's discs wait this long after an idle too.", "Log only" },
+  { "DECODE RACE", "A movie strip decoded before the CD has finished writing it into memory.", "GhostWing FX R40: one frame as Mission 2's film starts.  Not yet seen on the console.", "Report only" },
  };
 
  if(ImGui::BeginTable("hwrules", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_PadOuterX))

@@ -584,6 +584,8 @@ void RAINBOW_SwapBuffers(void)
 
 // Hardware checks (hwcheck.h) on the RAINBOW strip stream.
 static uint32 hw_strip;			// strip number within the current transfer
+static uint32 hw_xfer_start;		// KRAM byte position the current transfer starts at
+static bool hw_race_reported;		// HWC_DECODE_RACE reported for the current transfer
 static const int32 HW_BIG_STRIP = 2844;	// largest strip size field on Hudson's Far East of Eden disc (all 38,187 frames)
 
 void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
@@ -609,6 +611,9 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
     GarbageData = false;
     rb_row = 0;              // new transfer: back to the top strip row
     hw_strip = 0;
+    hw_xfer_start = KING_RB_ReadPos();
+    KING_HWTransferStart(hw_xfer_start);
+    hw_race_reported = false;
    }
 
    if(GarbageData)
@@ -701,11 +706,24 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
     // (55 times in 75 s), Mednafen showed it whole.  Re-encoding every frame to leave 16 zero bytes or
     // more (r36) removed it on the console.  Hudson's discs play cleanly on the console with 1, 8, 9 or
     // 10 zero bytes there (Far East of Eden and Queen of Queens replays, 2026-12-08), so only none is a
-    // fault.
+    // fault.  GhostWing FX R40, Mission 2 (2026-12-08): the same black flash on the console, from 162
+    // frames of the film's untaken takes that the fix had not reached; this check finds them.
     if(LastBlock && KING_RB_Peek(hw_hdr_pos, 2 + hw_size))
     {
      HWCheck_Report(HWC_STRIP_TAIL, "last strip (%u of the transfer) ends at KRAM byte 0x%05x with no zero byte after it (next byte %02x)", (unsigned)hw_strip + 1, (unsigned)((hw_hdr_pos + 2 + hw_size) & 0x7FFFF), KING_RB_Peek(hw_hdr_pos, 2 + hw_size));
      hw_blank |= HWCheck_Strict();
+    }
+
+    // The SCSI DMA still has to write part of this transfer, up to the end of this strip: the
+    // movie is decoded ahead of the CD.  Mednafen decodes whatever KRAM holds (the previous lap
+    // of a ring, or the start of this frame with the rest old); the console has to win the same
+    // race.  GhostWing FX R40 (Mission 2 diagnostic disc A): one frame at the start of Mission 2's film, a sector
+    // ahead of the disc (2026-12-08).  Not yet seen on the console.
+    uint32 hw_dma_word;
+    if(!hw_race_reported && KING_DMAPending(hw_xfer_start, hw_hdr_pos + 2 + hw_size, &hw_dma_word))
+    {
+     hw_race_reported = true;
+     HWCheck_Report(HWC_DECODE_RACE, "strip %u of the transfer (KRAM byte 0x%05x, size %d) decoded while the CD DMA still has to write it: DMA at KRAM word 0x%05x, transfer from word 0x%05x", (unsigned)hw_strip + 1, (unsigned)(hw_hdr_pos & 0x7FFFF), (int)hw_size, (unsigned)hw_dma_word, (unsigned)((hw_xfer_start >> 1) & 0x3FFFF));
     }
    }
 
