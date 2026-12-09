@@ -43,7 +43,6 @@
 #include <mednafen/FileStream.h>
 #include <mednafen/NativeVFS.h>
 #include <mednafen/general.h>
-#include <mednafen/hash/sha256.h>
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
@@ -987,6 +986,7 @@ static std::string MappingText(const std::string& value)
 static void MappingValue(const MDFNCS& cs, const std::string& cur, float right_w)
 {
  const bool command_key = !strncmp(cs.desc.name, "command.", 8);
+ const bool pad_only = !strncmp(cs.desc.name, "menu.nav.", 9);	// the game list's pad navigation
  const bool waiting = (CapName == cs.desc.name) && Input_MenuCaptureActive();
  std::string mapping;
 
@@ -1007,20 +1007,28 @@ static void MappingValue(const MDFNCS& cs, const std::string& cur, float right_w
  // The mapping, in words, is the button that sets it.
  ImGui::BeginDisabled(waiting);
  {
-  const std::string text = waiting ? std::string("Press a key or pad control...  (Esc cancels)") : MappingText(cur);
+  const std::string text = waiting ? std::string(pad_only ? "Press a pad control...  (Esc cancels)" : "Press a key or pad control...  (Esc cancels)") : MappingText(cur);
 
   if(waiting)
-   ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.3f, 1.0f));
+  {
+   // Full strength while waiting, in the colours of a pressed button, readable in every scheme.
+   ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
+   ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+   ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_Text));
+  }
   ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
   if(ImGui::Button((text + "##set").c_str(), ImVec2(main_w, 0)))
   {
    CapName = cs.desc.name;
    CapAdd = false;
-   Input_MenuCaptureStart(command_key);
+   Input_MenuCaptureStart(command_key, pad_only);
   }
   ImGui::PopStyleVar();
   if(waiting)
-   ImGui::PopStyleColor();
+  {
+   ImGui::PopStyleColor(2);
+   ImGui::PopStyleVar();
+  }
   if(!waiting && ImGui::BeginItemTooltip())
   {
    ImGui::Text("%s", text.c_str());
@@ -1035,7 +1043,7 @@ static void MappingValue(const MDFNCS& cs, const std::string& cur, float right_w
  {
   CapName = cs.desc.name;
   CapAdd = true;
-  Input_MenuCaptureStart(command_key);
+  Input_MenuCaptureStart(command_key, pad_only);
  }
  ImGui::SetItemTooltip("Add another key or pad control that also works for this.");
  ImGui::SameLine();
@@ -2554,7 +2562,7 @@ static void PageAll(const Page& page)
 //
 // Window
 //
-enum { PAGE_PICTURE = 0, PAGE_COLOUR, PAGE_ACCURACY, PAGE_DIAGNOSTICS, PAGE_CONTROLLERS, PAGE_BIOS, PAGE_LOG, PAGE_PREFS, PAGE_SYSTEMS, PAGE_ALL_FIRST };
+enum { PAGE_PICTURE = 0, PAGE_COLOUR, PAGE_ACCURACY, PAGE_DIAGNOSTICS, PAGE_CONTROLLERS, PAGE_LOG, PAGE_PREFS, PAGE_SYSTEMS, PAGE_ALL_FIRST };
 
 // Call with MenuLock held.
 static void PagePrefs(void)
@@ -2569,6 +2577,20 @@ static void PagePrefs(void)
   SettingByName("menu.tooltips", "Explanations when the pointer rests on something");
   SettingByName("menu.list_font_scale", "Text size in the game lists");
   SettingByName("menu.gamepad", "Gamepad moves through the menu and game list");
+  ImGui::EndTable();
+ }
+
+ ImGui::SeparatorText("Game list pad controls");
+ Note("Pad controls for the game list, as well as the D-pad and A: click one and press the pad button or stick direction to use.  Up, down and the page moves repeat while held.  Previous and next game folder change the folder on the Game folders tab; on the Browse tab, previous goes to the folder above.");
+ if(BeginSettingsTable("nav"))
+ {
+  SettingByName("menu.nav.up", "Up");
+  SettingByName("menu.nav.down", "Down");
+  SettingByName("menu.nav.page_up", "Page up");
+  SettingByName("menu.nav.page_down", "Page down");
+  SettingByName("menu.nav.folder_previous", "Previous game folder");
+  SettingByName("menu.nav.folder_next", "Next game folder");
+  SettingByName("menu.nav.start", "Start the game selected");
   ImGui::EndTable();
  }
 }
@@ -2616,165 +2638,6 @@ static void PageControllers(void)
   }
   ImGui::EndTable();
  }
-}
-
-//
-// BIOS check: each firmware setting of the systems in this build, whether the
-// file is found and whether it is the known good dump (SHA-256 as Mednaffe's
-// BIOS check).
-//
-struct BIOSEntry
-{
- const char* setting;	// the setting naming the file, or a fixed file name in the firmware folder (with "system")
- const char* name;
- const char* sha256;	// known good dump; nullptr when there is none to check against
- const char* system;	// set for a fixed file name: the system that uses it
-};
-
-static const BIOSEntry BIOSEntries[] =
-{
- { "pcfx.bios", "PC-FX BIOS Version 1.00", "4b44ccf5d84cc83daa2e6a2bee00fdafa14eb58bdf5859e96d8861a891675417", nullptr },
- { "pce.cdbios", "PC Engine (pce): Super CD-ROM2 System V3.00", "e11527b3b96ce112a037138988ca72fd117a6b0779c2480d9e03eaebece3d9ce", nullptr },
- { "pce_fast.cdbios", "PC Engine (pce_fast): Super CD-ROM2 System V3.00", "e11527b3b96ce112a037138988ca72fd117a6b0779c2480d9e03eaebece3d9ce", nullptr },
- { "pce.gecdbios", "PC Engine (pce): Games Express CD Card", nullptr, nullptr },
- { "ss.bios_jp", "Saturn: Japan BIOS", "dcfef4b99605f872b6c3b6d05c045385cdea3d1b702906a0ed930df7bcb7deac", nullptr },
- { "ss.bios_na_eu", "Saturn: North America and Europe BIOS", "96e106f740ab448cf89f0dd49dfbac7fe5391cb6bd6e14ad5e3061c13330266f", nullptr },
- { "psx.bios_jp", "PlayStation: SCPH-5500 v3.0J (Japan)", "9c0421858e217805f4abe18698afea8d5aa36ff0727eb8484944e00eb5e7eadb", nullptr },
- { "psx.bios_na", "PlayStation: SCPH-5501 v3.0A (North America)", "11052b6499e466bbf0a709b1f9cb6834a9418e66680387912451e971cf8a1fef", nullptr },
- { "psx.bios_eu", "PlayStation: SCPH-5502 v3.0E (Europe)", "1faaa18fa820a0225e488d9f086296b8e6c46df739666093987ff7d8fd352c09", nullptr },
- { "md.cdbios", "Genesis / Mega Drive: Sega CD BIOS", nullptr, nullptr },
- { "gba.bios", "Game Boy Advance BIOS (optional)", nullptr, nullptr },
- { "lynxboot.img", "Atari Lynx boot ROM", "c26a36c1990bcf841155e5a6fea4d2ee1a4d53b3cc772e70f257a962ad43b383", "lynx" },
- { "disksys.rom", "Famicom Disk System BIOS", nullptr, "nes" },
-};
-
-struct BIOSResult
-{
- std::string value;	// the setting's value it was checked for
- std::string path;
- bool found = false;
- std::string sha256;
-};
-
-static std::map<std::string, BIOSResult> BIOSResults;	// by setting, until "Check again"
-
-static BIOSResult BIOSCheckFile(const std::string& setting_value)
-{
- BIOSResult r;
-
- r.value = setting_value;
-
- try
- {
-  r.path = MDFN_MakeFName(MDFNMKF_FIRMWARE, 0, setting_value.c_str());
-
-  FileStream fp(r.path, FileStream::MODE_READ);
-  sha256_hasher h;
-  std::vector<uint8> buf(65536);
-  uint64 got;
-
-  while((got = fp.read(buf.data(), buf.size(), false)) > 0)
-   h.process(buf.data(), got);
-
-  const sha256_digest d = h.digest();
-
-  for(uint8 b : d)
-  {
-   char t[3];
-
-   snprintf(t, sizeof(t), "%02x", b);
-   r.sha256 += t;
-  }
-
-  r.found = true;
- }
- catch(std::exception& e)
- {
-  r.found = false;
- }
-
- return r;
-}
-
-// Call with MenuLock held.
-static void PageBIOS(void)
-{
- Note("Each BIOS file the systems in this build use: whether Mednafen finds it, and whether it is the known good dump.  A file that is found but is not the known dump may still work.  The file names are settings on each system's page under All settings; a name without a folder is looked for in the firmware folder (filesys.path_firmware).");
- ImGui::Spacing();
-
- if(ImGui::Button("Check again"))
-  BIOSResults.clear();
- ImGui::Spacing();
-
- if(!ImGui::BeginTable("bios", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_PadOuterX))
-  return;
-
- ImGui::TableSetupColumn("BIOS", ImGuiTableColumnFlags_WidthStretch, 0.35f);
- ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthStretch, 0.25f);
- ImGui::TableSetupColumn("File", ImGuiTableColumnFlags_WidthStretch, 0.40f);
- ImGui::TableHeadersRow();
-
- for(const BIOSEntry& e : BIOSEntries)
- {
-  std::string value;
-
-  if(e.system)
-  {
-   bool have = false;
-
-   for(const MDFNGI* gi : MDFNSystems)
-    have |= !strcmp(gi->shortname, e.system);
-
-   if(!have)
-    continue;	// that system is not in this build
-
-   value = e.setting;
-  }
-  else
-  {
-   const MDFNCS* cs = FindSetting(e.setting);
-
-   if(!cs)
-    continue;	// that system is not in this build
-
-   value = CurValue(*cs);
-  }
-
-  if(!BIOSResults.count(e.setting) || BIOSResults[e.setting].value != value)
-   BIOSResults[e.setting] = BIOSCheckFile(value);
-
-  const BIOSResult& r = BIOSResults[e.setting];
-  const bool known = r.found && e.sha256 && r.sha256 == e.sha256;
-
-  ImGui::TableNextRow();
-  ImGui::TableSetColumnIndex(0);
-  ImGui::TextWrapped("%s", e.name);
-  ImGui::TextDisabled("%s%s", e.setting, e.system ? " (fixed name)" : "");
-
-  ImGui::TableSetColumnIndex(1);
-  if(!r.found)
-   ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Not found");
-  else if(known)
-   ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1.0f), "OK: the known good dump");
-  else if(e.sha256)
-   ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Found, not the known dump");
-  else
-   ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1.0f), "Found");
-
-  if(ImGui::BeginItemTooltip())
-  {
-   if(r.found)
-    ImGui::Text("SHA-256 of the file:\n%s", r.sha256.c_str());
-   if(e.sha256)
-    ImGui::Text("SHA-256 of the known good dump:\n%s", e.sha256);
-   ImGui::EndTooltip();
-  }
-
-  ImGui::TableSetColumnIndex(2);
-  ImGui::TextWrapped("%s", r.path.c_str());
- }
-
- ImGui::EndTable();
 }
 
 //
@@ -2986,8 +2849,6 @@ static void SettingsPanel(const std::string& sys)
  ImGui::TextDisabled("Tools");
  if(ImGui::Selectable("Controllers", CurPage == PAGE_CONTROLLERS))
   CurPage = PAGE_CONTROLLERS;
- if(ImGui::Selectable("BIOS check", CurPage == PAGE_BIOS))
-  CurPage = PAGE_BIOS;
  if(ImGui::Selectable("Log", CurPage == PAGE_LOG))
   CurPage = PAGE_LOG;
  if(ImGui::Selectable("Menu preferences", CurPage == PAGE_PREFS))
@@ -3035,8 +2896,6 @@ static void SettingsPanel(const std::string& sys)
   PageSystems();
  else if(CurPage == PAGE_CONTROLLERS)
   PageControllers();
- else if(CurPage == PAGE_BIOS)
-  PageBIOS();
  else if(CurPage == PAGE_LOG)
   PageLog();
  else if(CurPage == PAGE_PREFS)
@@ -3120,6 +2979,38 @@ static char OptionsBuf[1024];
 static std::string OptionsError;
 static bool LauncherLoaded = false;
 static bool LauncherFocusFirst = false;	// keyboard focus on the newest recent game
+// Game list pad controls (menu.nav.*), carried out by the list itself when it is drawn:
+// a move of the selection (rows; a page is PadPage) and starting the game selected.
+static const int PadPage = 1000000;
+static int PadMove = 0;
+static bool PadStart = false;
+// After a game fails to start, the keyboard and pad go back to the game list's row for that game.
+// ImGui drops the focus when a drawing passes without the list, which can come a few drawings
+// after the failure, so for a while (counted in drawings) the row is focused again whenever no
+// item has the focus.
+static int LauncherRefocus = 0;
+
+// The new row for a pad move, from the row selected (-1 for none) and the rows shown.
+static int PadMoveRow(int cur, int count, int page_rows)
+{
+ int step = PadMove;
+
+ if(step >= PadPage)
+  step = page_rows;
+ else if(step <= -PadPage)
+  step = -page_rows;
+
+ if(cur < 0)	// nothing selected yet: as if just above the first row, or just below the last
+  cur = (step < 0) ? count : -1;
+
+ return std::max<int>(0, std::min<int>(count - 1, cur + step));
+}
+
+// Rows that fit in the list being drawn, for a page move.
+static int PadPageRows(void)
+{
+ return std::max<int>(1, (int)(ImGui::GetContentRegionAvail().y / ImGui::GetTextLineHeightWithSpacing()) - 1);
+}
 static const size_t RecentMax = 20;
 
 static std::string LauncherFile(void)
@@ -3237,6 +3128,7 @@ void Menu_MT_LaunchFailed(const std::string& path)
  MT_LaunchError = "Could not start \"" + path + "\".";
  if(!LastNotice.empty())
   MT_LaunchError += "\n" + LastNotice;
+ LauncherRefocus = 120;
  MThreading::Mutex_Unlock(MenuLock);
 }
 
@@ -3912,11 +3804,39 @@ static void LauncherFolderGames(void)
  if(ImGui::BeginChild("games", ImVec2(list_w, -status_h), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened))
  {
   ImGui::PushFont(nullptr, 16.0f * MT_ListFont);
+
+  int pad_row = -1;	// the row a pad control moves to
+
+  if(PadMove && !shown.empty())
+  {
+   int cur = -1;
+
+   for(size_t i = 0; i < shown.size(); i++)
+    if(shown[i]->path == GameSelPath)
+     cur = (int)i;
+
+   pad_row = PadMoveRow(cur, (int)shown.size(), PadPageRows());
+   GameSelPath = shown[pad_row]->path;
+  }
+  PadMove = 0;
+
+  if(PadStart && !GameSelPath.empty())
+  {
+   PadStart = false;
+   Launch(GameSelPath);
+  }
+  PadStart = false;
+
   for(size_t i = 0; i < shown.size(); i++)
   {
    const GameItem& gi = *shown[i];
 
    ImGui::PushID((int)i);
+   if((int)i == pad_row || (pad_row < 0 && LauncherRefocus > 0 && gi.path == GameSelPath && !ImGui::IsAnyItemFocused()))
+   {
+    ImGui::SetKeyboardFocusHere();
+    ImGui::SetScrollHereY(0.5f);
+   }
    if(ImGui::Selectable(gi.name.c_str(), gi.path == GameSelPath, ImGuiSelectableFlags_AllowDoubleClick))
    {
     GameSelPath = gi.path;
@@ -3926,7 +3846,9 @@ static void LauncherFolderGames(void)
    }
    if(ImGui::IsItemFocused())
     GameSelPath = gi.path;
-   ImGui::SetItemTooltip("%s", gi.path.c_str());
+   // The full path when the pointer rests on a game, not when the keyboard or a pad moves to it.
+   if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_NoNavOverride))
+    ImGui::SetTooltip("%s", gi.path.c_str());
    ImGui::PopID();
   }
 
@@ -4014,7 +3936,8 @@ static void LauncherGames(void)
    if(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) || ImGui::IsKeyPressed(ImGuiKey_Space) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown))
     Launch(r);
   }
-  ImGui::SetItemTooltip("%s\nDouble-click or Enter to start.", r.c_str());
+  if(ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_NoNavOverride))
+   ImGui::SetTooltip("%s\nDouble-click or Enter to start.", r.c_str());
   ImGui::PopID();
  }
  ImGui::PopFont();
@@ -4071,6 +3994,28 @@ static void LauncherGames(void)
  if(ImGui::BeginChild("entries", ImVec2(0, 0), ImGuiChildFlags_NavFlattened))
  {
   std::string go_dir;
+  static int browse_row = -1;	// the row last focused, for the pad controls
+  static std::string browse_row_dir;
+  int pad_row = -1;
+
+  if(browse_row >= (int)BrowseList.size() || browse_row_dir != BrowseDir)
+   browse_row = -1;
+  browse_row_dir = BrowseDir;
+
+  if(PadMove && !BrowseList.empty())
+   pad_row = browse_row = PadMoveRow(browse_row, (int)BrowseList.size(), PadPageRows());
+  PadMove = 0;
+
+  if(PadStart && browse_row >= 0)
+  {
+   const BrowseEntry& e = BrowseList[browse_row];
+
+   if(e.is_dir)
+    go_dir = BrowseDir.empty() ? e.name : JoinPath(BrowseDir, e.name);
+   else
+    Launch(JoinPath(BrowseDir, e.name));
+  }
+  PadStart = false;
 
   ImGui::PushFont(nullptr, 16.0f * MT_ListFont);
   for(size_t i = 0; i < BrowseList.size(); i++)
@@ -4079,6 +4024,11 @@ static void LauncherGames(void)
    const std::string label = e.is_dir ? ("[" + e.name + "]") : e.name;
 
    ImGui::PushID((int)i);
+   if((int)i == pad_row || (pad_row < 0 && LauncherRefocus > 0 && (int)i == browse_row && !ImGui::IsAnyItemFocused()))
+   {
+    ImGui::SetKeyboardFocusHere();
+    ImGui::SetScrollHereY(0.5f);
+   }
    if(e.is_dir)
     ImGui::PushStyleColor(ImGuiCol_Text, FolderColour());
    if(ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick))
@@ -4091,6 +4041,8 @@ static void LauncherGames(void)
     else if(activate)
      Launch(JoinPath(BrowseDir, e.name));
    }
+   if(ImGui::IsItemFocused())
+    browse_row = (int)i;
    if(e.is_dir)
     ImGui::PopStyleColor();
    ImGui::PopID();
@@ -4160,6 +4112,9 @@ static void MT_BuildLauncher(void)
    SettingsPanel("pcfx");
  }
  ImGui::End();
+
+ if(LauncherRefocus > 0)
+  LauncherRefocus--;
 }
 
 static void MT_BuildUI(void)
@@ -4218,6 +4173,80 @@ static void MT_BuildUI(void)
   MT_Close();
 }
 
+//
+// The game list's pad navigation (menu.nav.*, Input_MenuNavPoll): up, down and
+// the page moves become arrow and page keys for the menu (repeating while held),
+// start becomes Enter, and the folder moves change the game folder shown.
+//
+static void MT_LauncherNav(void)
+{
+ static const ImGuiKey keys[MENU_NAV_COUNT] = { ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_PageUp, ImGuiKey_PageDown, ImGuiKey_None, ImGuiKey_None, ImGuiKey_Enter };
+ static bool down[MENU_NAV_COUNT];
+ static uint32 next_repeat[MENU_NAV_COUNT];
+ ImGuiIO& io = ImGui::GetIO();
+
+ // A key put down last frame is let go now.
+ for(unsigned i = 0; i < MENU_NAV_COUNT; i++)
+ {
+  if(down[i])
+  {
+   io.AddKeyEvent(keys[i], false);
+   down[i] = false;
+  }
+ }
+
+ const uint32 st = Input_MenuNavPoll();
+ const uint32 now = SDL_GetTicks();
+
+ PadMove = 0;
+ PadStart = false;
+
+ for(unsigned i = 0; i < MENU_NAV_COUNT; i++)
+ {
+  bool fire = (st >> i) & 1;
+
+  if((st >> (8 + i)) & 1)
+  {
+   if(fire)
+    next_repeat[i] = now + 400;
+   else if(i <= MENU_NAV_PAGE_DOWN && (int32)(now - next_repeat[i]) >= 0)
+   {
+    fire = true;
+    next_repeat[i] = now + 80;
+   }
+  }
+
+  if(!fire)
+   continue;
+
+  // On the Games side the list actions move the game list itself, wherever the focus is.
+  if(LauncherTab == 0 && (i <= MENU_NAV_PAGE_DOWN || i == MENU_NAV_START))
+  {
+   static const int moves[4] = { -1, 1, -PadPage, PadPage };
+
+   if(i == MENU_NAV_START)
+    PadStart = true;
+   else
+    PadMove = moves[i];
+  }
+  else if(keys[i] != ImGuiKey_None)
+  {
+   io.AddKeyEvent(keys[i], true);
+   down[i] = true;
+  }
+  else if(GamesTab == 1 && !Folders.empty())
+  {
+   const int n = (int)Folders.size();
+
+   FolderSel = (FolderSel + ((i == MENU_NAV_FOLDER_NEXT) ? 1 : -1) + n) % n;
+   FolderDirty = true;
+   LauncherSave();
+  }
+  else if(GamesTab == 0 && i == MENU_NAV_FOLDER_PREV && !BrowseDir.empty())
+   GoToDir(ParentDir(BrowseDir));
+ }
+}
+
 void Menu_MT_Draw(SDL_Window* window, int screen_w, int screen_h)
 {
  if(MT_Launcher)
@@ -4249,6 +4278,9 @@ void Menu_MT_Draw(SDL_Window* window, int screen_w, int screen_h)
  }
 
  MT_UpdateScale(window, screen_w, screen_h);
+
+ if(MT_Launcher)
+  MT_LauncherNav();
 
  ImGui_ImplOpenGL2_NewFrame();
  ImGui_ImplSDL2_NewFrame();

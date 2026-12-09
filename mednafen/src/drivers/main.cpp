@@ -156,6 +156,13 @@ static const MDFNSetting DriverSettings[] =
   { "menu.tooltips", MDFNSF_NOFLAGS, gettext_noop("Show explanations when the pointer rests on a part of the menu."), NULL, MDFNST_BOOL, "1" },
   { "menu.list_font_scale", MDFNSF_NOFLAGS, gettext_noop("Size of the text in the game lists."), gettext_noop("1 is the menu's own size, 1.5 is half as large again, and so on."), MDFNST_FLOAT, "1", "0.5", "3" },
   { "menu.gamepad", MDFNSF_REQUIRES_RESTART, gettext_noop("Use a gamepad to move through the menu and the game list."), gettext_noop("D-pad moves, A chooses or starts a game, B goes back.  Mednafen's own button mappings are separate."), MDFNST_BOOL, "1" },
+  { "menu.nav.up", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: up"), gettext_noop("A pad control that moves up the game list, as well as the D-pad."), MDFNST_STRING, "" },
+  { "menu.nav.down", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: down"), NULL, MDFNST_STRING, "" },
+  { "menu.nav.page_up", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: page up"), NULL, MDFNST_STRING, "" },
+  { "menu.nav.page_down", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: page down"), NULL, MDFNST_STRING, "" },
+  { "menu.nav.folder_previous", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: previous game folder"), gettext_noop("On the Browse tab, the folder above."), MDFNST_STRING, "" },
+  { "menu.nav.folder_next", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: next game folder"), NULL, MDFNST_STRING, "" },
+  { "menu.nav.start", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: start the game selected"), gettext_noop("As well as A."), MDFNST_STRING, "" },
   { "menu.scanline_level", MDFNSF_NOFLAGS, gettext_noop("Strength of Mednafen's own scanlines when the menu's Scanlines switch turns them on."), gettext_noop("In %, as <system>.scanlines.  Used with shaders that draw no scanlines of their own.  Turning the switch off remembers the strength in use."), MDFNST_UINT, "30", "1", "100" },
 
   { "input.joystick.global_focus", MDFNSF_NOFLAGS, gettext_noop("Update physical joystick(s) internal state in Mednafen even when Mednafen lacks OS focus."), NULL, MDFNST_BOOL, "1" },

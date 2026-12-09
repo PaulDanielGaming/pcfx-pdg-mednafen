@@ -1493,8 +1493,6 @@ PC-FX PDG Mednafen : change log
       pad control); + adds another; x clears; Escape cancels.
       They take effect at once, during play too.
     Controllers page: the pads found, with their IDs.
-    BIOS check page: each BIOS file found or not, and the known
-      good dump or not (Mednaffe's SHA-256 list).
     Log page: Mednafen's messages, Copy all, Clear.
     Game folders tab: saved folders with recursive, hide
       extensions, filters and snapshot folders A and B; search;
@@ -1505,19 +1503,33 @@ PC-FX PDG Mednafen : change log
     Menu preferences page: size, colours (dark, light,
       classic), explanations on or off, game list text size,
       gamepad control (D-pad, A, B).
+    Game list pad controls (on Menu preferences): up, down,
+      page up, page down (repeating while held), previous and
+      next game folder, start the game selected.  Each is set by
+      pressing a pad button or stick direction (keys are ignored
+      for these).  On the Games side they move the list's own
+      selection; on the Browse tab previous goes to the folder
+      above.  After a failed start the focus returns to that
+      game's row.
     Choose systems page (section 23).
     Browse button on path settings (a folder for
       filesys.path_*, a file for the others); colour picker on
       colour settings.
     Not carried over: Mednaffe's own window size and position,
-    its window action on launch and its Open file dialogue.
+    its window action on launch, its Open file dialogue, and its
+    BIOS check (BIOS files are chosen with Browse on each
+    system's page).
   SETTINGS
     menu.theme, menu.tooltips, menu.list_font_scale,
-    menu.gamepad (restart), menu.systems.
+    menu.gamepad (restart), menu.systems, menu.nav.up,
+    menu.nav.down, menu.nav.page_up, menu.nav.page_down,
+    menu.nav.folder_previous, menu.nav.folder_next,
+    menu.nav.start (all empty by default).
   CODE
     drivers/menu.cpp (pages, mappings, pickers, game folders,
     snapshots, options), drivers/input.cpp and input.h
-    (Input_MenuCapture*, Input_ReloadMappings), drivers/
+    (Input_MenuCapture*, Input_ReloadMappings,
+    Input_MenuNavPoll), drivers/
     Joystick.cpp and Joystick.h (GetCount, GetName), drivers/
     imgui_gl.cpp and imgui_gl.h (snapshot textures), drivers/
     main.cpp (Menu_Log, settings), mednafen.cpp,
@@ -1531,9 +1543,8 @@ PC-FX PDG Mednafen : change log
       +, x and Escape; command.save_state set to Shift+F7 during
       play: F5 no longer saved, Shift+F7 did, and no state was
       saved while the keys were still held.
-    Controllers (no pad present), BIOS check (the PC-FX BIOS the
-      known dump, the others not found), Log, Menu preferences
-      (light theme, list text size).
+    Controllers (no pad present), Log, Menu preferences (light
+      theme, list text size).
     Game folders: recursive on and off, filters, hide extensions,
       search, Rescan, Manage folders (add, move, remove), PNG and
       JPEG snapshots from folders A and B, Start game.
@@ -1546,9 +1557,17 @@ PC-FX PDG Mednafen : change log
       STRIP CORRUPT and 2 STRIP MISSING, run beside the previous
       build with the same frames).
     Windows build compiles.
-  NOT TESTED
-    A mapping set by a pad press, and moving through the menu
-    with a gamepad: no controller in the test environment.
+    Pads, with a test-only copy of the source that added an SDL
+      virtual gamepad (not in the repository, and built with
+      SDL's joystick driver in place of the Linux one):
+      Controllers page listed it; Game list pad controls set by
+      pad presses (keys ignored), + added a second control, x
+      cleared; Gamepad I given pad button A from the in-game
+      menu during Zenki; D-pad and A in the game list and the
+      in-game menu; page down, next and previous folder and start
+      from their pad controls; after a failed start (a .toc the
+      CD code rejects), D-pad up moved from that game's row and
+      Start began the game above.
 
 ================================================================
 SETTINGS REFERENCE

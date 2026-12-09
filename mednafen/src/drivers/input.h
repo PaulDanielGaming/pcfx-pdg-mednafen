@@ -37,12 +37,16 @@ void Input_Update(bool VirtualDevicesOnly = false, bool UpdateRapidFire = true);
 // Cancel and Take are called from the main thread; the capture itself runs where
 // input is polled (the game thread's Input_Update with a game running, and
 // Input_MenuCaptureLauncherStep from the main thread in the game list).
-void Input_MenuCaptureStart(bool command_key);
+void Input_MenuCaptureStart(bool command_key, bool pad_only = false);
 void Input_MenuCaptureCancel(void);
 bool Input_MenuCaptureActive(void);
 bool Input_MenuCaptureTake(std::string* mapping);
 void Input_MenuCaptureLauncherStep(void);
 void Input_ReloadMappings(void);	// game thread: mappings changed in the menu
+
+// The game list's pad navigation (menu.nav.*), main thread, no game running.
+enum { MENU_NAV_UP = 0, MENU_NAV_DOWN, MENU_NAV_PAGE_UP, MENU_NAV_PAGE_DOWN, MENU_NAV_FOLDER_PREV, MENU_NAV_FOLDER_NEXT, MENU_NAV_START, MENU_NAV_COUNT };
+uint32 Input_MenuNavPoll(void);
 
 void Input_MakeSettings(void);
 

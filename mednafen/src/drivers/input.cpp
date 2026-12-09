@@ -2105,6 +2105,7 @@ static void CheckCommandKeys(void)
 //
 static std::atomic<int> MenuCapState(0);	// 0 idle, 1 starting, 2 waiting for a press, 3 done
 static bool MenuCapCommandKey;
+static bool MenuCapPadOnly;	// the game list's pad navigation: joystick controls only
 static std::string MenuCapResult;
 
 static void MenuCaptureStep(void)
@@ -2121,7 +2122,7 @@ static void MenuCaptureStep(void)
  {
   ButtConfig bc;
 
-  if(KBMan::Do_BC_ChangeCheck(&bc) || JoystickManager::Do_BC_ChangeCheck(&bc))
+  if((!MenuCapPadOnly && KBMan::Do_BC_ChangeCheck(&bc)) || JoystickManager::Do_BC_ChangeCheck(&bc))
   {
    bc.Flags = 0;
    bc.ANDGroupCont = false;
@@ -2134,9 +2135,10 @@ static void MenuCaptureStep(void)
  }
 }
 
-void Input_MenuCaptureStart(bool command_key)
+void Input_MenuCaptureStart(bool command_key, bool pad_only)
 {
  MenuCapCommandKey = command_key;
+ MenuCapPadOnly = pad_only;
  MenuCapState.store(1, std::memory_order_release);
 }
 
@@ -2161,6 +2163,55 @@ bool Input_MenuCaptureTake(std::string* mapping)
  MenuCapState.store(0, std::memory_order_release);
 
  return true;
+}
+
+//
+// The game list's pad navigation (menu.nav.*): joystick controls only, read in
+// the game list (main thread, no game).  Bits 0 to 6 of the result are the
+// actions pressed since the last call, bits 8 to 14 the actions held, in the
+// order of Input_MenuNav.
+//
+static const char* const MenuNavSettings[MENU_NAV_COUNT] =
+{
+ "menu.nav.up", "menu.nav.down", "menu.nav.page_up", "menu.nav.page_down",
+ "menu.nav.folder_previous", "menu.nav.folder_next", "menu.nav.start",
+};
+
+uint32 Input_MenuNavPoll(void)
+{
+ static std::vector<ButtConfig> bcg[MENU_NAV_COUNT];
+ static std::string str[MENU_NAV_COUNT];
+ static bool prev[MENU_NAV_COUNT];
+ static bool str_set[MENU_NAV_COUNT];
+ uint32 ret = 0;
+
+ if(CurGame || Input_MenuCaptureActive())
+  return 0;
+
+ JoystickManager::UpdateJoysticks();
+
+ for(unsigned i = 0; i < MENU_NAV_COUNT; i++)
+ {
+  const std::string s = MDFN_GetSettingS(MenuNavSettings[i]);
+
+  if(!str_set[i] || s != str[i])
+  {
+   StringToBCG(&bcg[i], s.c_str());
+   str[i] = s;
+   str_set[i] = true;
+  }
+
+  const bool now = !bcg[i].empty() && DTestButton(bcg[i], false);
+
+  if(now && !prev[i])
+   ret |= 1U << i;
+  if(now)
+   ret |= 1U << (8 + i);
+
+  prev[i] = now;
+ }
+
+ return ret;
 }
 
 void Input_MenuCaptureLauncherStep(void)
