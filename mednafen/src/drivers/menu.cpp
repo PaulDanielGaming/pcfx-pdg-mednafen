@@ -40,6 +40,7 @@
 
 #include <mednafen/FileStream.h>
 #include <mednafen/NativeVFS.h>
+#include <mednafen/general.h>
 
 #ifdef WIN32
  #include <windows.h>
@@ -1890,6 +1891,65 @@ static void PageAccuracy(void)
 }
 
 //
+// Diagnostics: the hardware checks (pcfx.hwcheck).
+//
+static void PageDiagnostics(void)
+{
+ Note("Checks for conditions that a real PC-FX shows as a fault while Mednafen plays them cleanly.  Each one was found on the console with a patch or homebrew disc.  Use them when testing your own discs.  Report changes nothing in emulation.  Strict also does what the console did, where the console has confirmed it.  Changes take effect at once.");
+
+ Heading("Hardware checks");
+ if(BeginSettingsTable("hwcheck"))
+ {
+  SettingByName("pcfx.hwcheck", "Hardware checks");
+  SettingByName("pcfx.hwcheck_osd", "Show red tags on the picture");
+  SettingByName("pcfx.hwcheck_osd_corner", "Corner for the tags");
+  SettingByName("pcfx.hwcheck_log", "Write the log");
+  ImGui::EndTable();
+ }
+ ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+ ImGui::TextWrapped("Log: %s", (MDFN_GetBaseDirectory() + PSS + "pcfx_hwcheck.log").c_str());
+ ImGui::TextWrapped("The log starts afresh each time a game is loaded and ends with a count for each check.  Checks marked log only write to the log and show no tag.");
+ ImGui::PopStyleColor();
+
+ Heading("What each check looks for");
+
+ static const char* const rows[][4] =
+ {
+  { "ODD STRIP", "A movie strip starting on an odd byte.", "Far East of Eden patch r5: black bars in re-encoded frames.", "Strip not shown" },
+  { "STRIP TAIL", "No zero byte after a movie frame's last strip.", "GhostWing FX r33 to r35: bottom strip black for a frame.", "Strip not shown" },
+  { "BIG STRIP", "A movie strip over 2,844 bytes, the largest on Far East of Eden (log only).", "Information: Battle Heat and Zenki have strips up to 3,256 bytes that play cleanly.", "Log only" },
+  { "STRIP SHORT", "A movie strip whose data loses its place or runs out.", "Queen of Queens: a thin seam and a skip (Mednafen showed confetti).", "Report only" },
+  { "NO STRIP", "No movie strip header after earlier strips of a frame.", "Queen of Queens: next to the strips that lose their place.  Mednafen blanks the rest of the frame.", "Report only" },
+  { "NO DATA", "No movie strip header at the start of a frame (log only).", "Information: Hudson's discs do this as a movie starts.", "Log only" },
+  { "ROTATION SLOTS", "A rotated BG0 without all eight fetch slots of its memory bank.", "GhostWing FX giant test: the console drew nothing of it.", "Plane not drawn" },
+  { "VDC EARLY READ", "A video memory read before the word set by its address is ready (log only).", "Zenki FX patch r7: character select names stayed Japanese.  Hudson's Zenki reads up to 8 clocks early and plays cleanly, so the failing margin is not known yet.", "Log only" },
+  { "CD WAIT", "A disc read that waits 2 seconds or more (log only).", "Information: Hudson's discs wait this long after an idle too.", "Log only" },
+ };
+
+ if(ImGui::BeginTable("hwrules", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_PadOuterX))
+ {
+  ImGui::TableSetupColumn("Tag", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("ROTATION SLOTS").x);
+  ImGui::TableSetupColumn("Looks for", ImGuiTableColumnFlags_WidthStretch, 0.40f);
+  ImGui::TableSetupColumn("Found on the console", ImGuiTableColumnFlags_WidthStretch, 0.40f);
+  ImGui::TableSetupColumn("Strict", ImGuiTableColumnFlags_WidthStretch, 0.20f);
+  ImGui::TableHeadersRow();
+  for(auto const& r : rows)
+  {
+   ImGui::TableNextRow();
+   for(int c = 0; c < 4; c++)
+   {
+    ImGui::TableSetColumnIndex(c);
+    if(c == 0)
+     ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s", r[c]);
+    else
+     ImGui::TextWrapped("%s", r[c]);
+   }
+  }
+  ImGui::EndTable();
+ }
+}
+
+//
 // All settings
 //
 static char AllFilter[64];
@@ -1932,7 +1992,7 @@ static void PageAll(const Page& page)
 //
 // Window
 //
-enum { PAGE_PICTURE = 0, PAGE_COLOUR, PAGE_ACCURACY, PAGE_ALL_FIRST };
+enum { PAGE_PICTURE = 0, PAGE_COLOUR, PAGE_ACCURACY, PAGE_DIAGNOSTICS, PAGE_ALL_FIRST };
 
 static int CurPage = PAGE_PICTURE;
 
@@ -1986,7 +2046,7 @@ static void SettingsPanel(const std::string& sys)
  if(AllPages.empty())
   BuildAllPages();
 
- if(!is_pcfx && (CurPage == PAGE_COLOUR || CurPage == PAGE_ACCURACY))
+ if(!is_pcfx && (CurPage == PAGE_COLOUR || CurPage == PAGE_ACCURACY || CurPage == PAGE_DIAGNOSTICS))
   CurPage = PAGE_PICTURE;
 
  for(const MDFNGI* gi : MDFNSystems)
@@ -2007,6 +2067,8 @@ static void SettingsPanel(const std::string& sys)
    CurPage = PAGE_COLOUR;
   if(ImGui::Selectable("Accuracy", CurPage == PAGE_ACCURACY))
    CurPage = PAGE_ACCURACY;
+  if(ImGui::Selectable("Diagnostics", CurPage == PAGE_DIAGNOSTICS))
+   CurPage = PAGE_DIAGNOSTICS;
  }
  ImGui::Spacing();
  ImGui::TextDisabled("All settings");
@@ -2035,6 +2097,8 @@ static void SettingsPanel(const std::string& sys)
   PageColour();
  else if(CurPage == PAGE_ACCURACY)
   PageAccuracy();
+ else if(CurPage == PAGE_DIAGNOSTICS)
+  PageDiagnostics();
  else if(CurPage >= PAGE_ALL_FIRST && (size_t)(CurPage - PAGE_ALL_FIRST) < AllPages.size())
  {
   ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);

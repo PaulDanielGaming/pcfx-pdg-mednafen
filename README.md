@@ -31,9 +31,10 @@ Two of them are correctness bugs in Mednafen's PC-FX core that had gone unfound 
 10. [Console-measured CPU, video, sound and drive timing (2026-11-30)](#10-console-measured-cpu-video-sound-and-drive-timing-from-diagnostic-disc-d5-2026-11-30), diagnostic disc D5
 11. [Power-on hang fix](#11-power-on-hang-fix-huc6270vdccpp), uninitialised VDC phase
 12. [Built-in menu](#12-built-in-menu-driversmenucpp), settings and a game list inside Mednafen
-13. [Settings](#settings)
-14. [Files changed and building](#files-changed)
-15. [What was ruled out](#what-was-ruled-out)
+13. [Hardware checks](#13-hardware-checks-pcfxhwcheckh), faults the console shows that Mednafen hides
+14. [Settings](#settings)
+15. [Files changed and building](#files-changed)
+16. [What was ruled out](#what-was-ruled-out)
 
 ---
 
@@ -617,6 +618,49 @@ Each change is applied by the emulation thread, video or sound is re-initialised
 
 Tested on Linux (Xvfb, Mesa llvmpipe): every page; the Scanlines switch and Shift+F4 with no shader, Easymode, Guest, Guest NTSC, Goat and Beans (settings written and the picture checked); the CRT main controls of Easymode, Guest, Guest HD and Beans (scanlines and mask off and on again, sliders, step buttons, putting back a calibrated value, turning off Mednafen's scanlines from the warning); each shader selected from the menu during a game; the calibrated set applied on picking a shader over hand-set scanlines, colour and CRT parameters; the CD timing switch off, on and after a hand change; CRT parameter, colour and fullscreen changes; the override marker; the game list with the recent list, the folder browser, the exit key and Close game; a game on the command line. The input-movie replays of Queen of Queens Disc A, Zenki FX, Far East of Eden and Battle Heat play as before. The Windows build compiles with every system; it has not been run on Windows. The Windows package holds `mednafen.exe`, `SDL2.dll` (its only other DLL) and the licences.
 
+## 13. Hardware checks (`pcfx/hwcheck.h`)
+
+Mednafen plays some discs cleanly that fail on a real PC-FX. Each check below is a condition that a patch or homebrew disc met on the console, where the console showed a fault and Mednafen did not. The checks are for testing your own discs before they are burned.
+
+**Settings** (menu: Diagnostics page; changes apply at once):
+
+```
+pcfx.hwcheck             off      off; report: log and tag each occurrence, emulation unchanged;
+                                  strict: report, and do what the console did where confirmed
+pcfx.hwcheck_osd         1        red tags on a black box in the picture, so they show in
+                                  screenshots, recordings and a capture of the screen
+pcfx.hwcheck_osd_corner  bottom_right   top_left, top_right, bottom_left or bottom_right
+pcfx.hwcheck_log         1        pcfx_hwcheck.log in the Mednafen folder: one line an occurrence
+                                  (at most 20 a second for each check) with the frame number and
+                                  details, then a count for each check; started afresh at each load
+```
+
+On closing a game, Mednafen prints the count of each check that fired and the log's path.
+
+**Checks**
+
+| Tag | Condition | Console basis | Strict |
+|---|---|---|---|
+| ODD STRIP | A RAINBOW movie strip header on an odd KRAM byte | Far East of Eden patch r5: re-encoded strips of odd size put the following headers on odd bytes; the console showed those strips black, Mednafen showed them. Padding to even sizes (r6) cleared it on the console. | Strip not shown |
+| STRIP TAIL | No zero byte after the last strip of a RAINBOW transfer | GhostWing FX r33 to r35: frames that filled their 10,240-byte slot; the console showed the bottom strip black, Mednafen showed it. Leaving 16 zero bytes (r36) cleared it on the console. | Strip not shown |
+| STRIP SHORT | A strip whose data loses its place (picture decodes as noise) or runs out | Queen of Queens: the console showed a thin seam and a skip at these strips; stock Mednafen showed a confetti band. The repair of section 4 is unchanged. | Report only |
+| NO STRIP | No strip header within 512 bytes after earlier strips of a transfer | Queen of Queens, beside the strips above. Mednafen blanks the rest of the transfer. | Report only |
+| ROTATION SLOTS | A rotated KING BG0 shown without all eight fetch slots of its KRAM bank | GhostWing FX giant test disc 3: the console drew the rotated plane in passes A and D (eight slots) and nothing of it in passes B, C and E (four, four and two). Mednafen drew it in all five. | Plane not drawn |
+| BIG STRIP | A strip over 2,844 bytes, the largest on Far East of Eden (log only) | Information: Battle Heat (up to 3,256 bytes) and Zenki FX (up to 3,062) play cleanly. | Log only |
+| VDC EARLY READ | A HuC6270 VRR read before the word set by MARR is ready (log only) | Zenki FX patch r7: character select names stayed Japanese on the console. Hudson's Zenki reads up to 8 clocks early and plays cleanly; the failing margin is not measured. | Log only |
+| NO DATA | No strip header at the first strip of a transfer (log only) | Information: Hudson's discs start movie transfers before the data is in KRAM. | Log only |
+| CD WAIT | A disc read that waits 2 s or more under the drive timing of sections 7 and 10 (log only) | Information: a timeline of long waits to set against a console capture. Hudson's discs wait this long after an idle. | Log only |
+
+What the console shows in place of a lost strip is taken from the captures (black). Strict mode leaves the strip out of the RAINBOW layer, so the layers and backdrop behind it show, black in these games.
+
+**Validation** (Linux, 8 December 2026):
+- Queen of Queens Disc A, Far East of Eden, Battle Heat and Zenki FX (Hudson's discs, input-movie replays of 400 s, report mode): no tag except STRIP SHORT and NO STRIP at Queen of Queens' known defect. Before the thresholds were set, the replays showed 1, 8, 9 or 10 zero bytes after the last strip on Hudson's discs (hence no zero byte as the fault), strips up to 3,256 bytes on Battle Heat and 3,062 on Zenki, and Zenki's reads 4 and 8 clocks early (hence log only). The final build's replays: Queen of Queens 4 STRIP SHORT and 2 NO STRIP, nothing tagged on the other three; the games played as before.
+- GhostWing FX giant test disc 3: report mode flagged ROTATION SLOTS in passes B, C and E only. Strict mode drew no giant in B, C and E, with the test card still shown, and drew it in A and D, as the console capture shows.
+- Far East of Eden patch r5: ODD STRIP through the opening name banners; strict mode showed black bars across those frames, as on the console. Patch r7: nothing but NO DATA.
+- A copy of giant test disc 3 with a non-zero byte after the last strip of every tenth movie frame (2,866 frames, since no r35 disc is kept): STRIP TAIL fired; strict mode blanked the film's bottom strip in those frames, the console's r33 to r35 symptom.
+
+Not yet checked against the console: what an early VRR read returns, and the console's minimum gap after a transfer's last strip between 1 and 16 bytes (1 is shown to work by Hudson's discs).
+
 ---
 
 ## Settings
@@ -630,6 +674,7 @@ pcfx.shader            none       default; ravu or a CRT preset: crt_guest_ntsc,
                                   crt_guest_hd, crt_easymode, crt_beans (section 3)
 pcfx.shader.crt_*.params          parameter overrides for that CRT preset, "name=value" pairs;
                                   empty (default) keeps the calibrated values (section 3)
+pcfx.hwcheck           off        hardware checks: off, report or strict (section 13)
 ```
 
 Drive, CPU, video and sound timing (sections 6 to 10). Defaults are the calibrated values:
@@ -723,7 +768,10 @@ mednafen/src/drivers/Makefile.am, Makefile.in
 tools/genravu.py                      generates shader_ravu.inc from the mpv shader
 tools/gencrt.py                       generates shader_crt_data.inc from libretro slang presets
 tools/gencrtdesc.py                   generates shader_crt_desc.inc (parameter names and ranges for the menu)
+mednafen/src/pcfx/hwcheck.h           hardware checks (section 13)
 ```
+
+Section 13 also changes `pcfx.cpp` (the checks' log, tags and settings, the VRR read check), `rainbow.cpp` and `rainbow.h` (strip checks), `king.cpp` and `king.h` (RAINBOW read position and peek, the rotation check), `cdrom/scsicd.cpp` and `scsicd.h` (read delay hook) and `drivers/menu.cpp` (Diagnostics page).
 
 Section 8 also changes `pcfx.cpp` (work RAM cost, VRAM write pace), `mem-handler.inc` (BIOS ROM cost), `io-handler.inc` (HuC6261 read cost) and `king.cpp` (field flag).
 

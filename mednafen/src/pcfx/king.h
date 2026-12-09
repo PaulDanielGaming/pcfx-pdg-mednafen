@@ -98,6 +98,9 @@ uint16 KING_GetADPCMHalfWord(int ch);
 uint8 KING_MemPeek(uint32 A);
 
 uint8 KING_RB_Fetch();
+uint32 KING_RB_ReadPos(void);
+uint8 KING_RB_Peek(uint32 pos, uint32 offset);
+uint32 KING_RasterCounter(void);
 
 void KING_SetLayerEnableMask(uint64 mask);
 

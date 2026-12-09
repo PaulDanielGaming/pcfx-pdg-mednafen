@@ -26,6 +26,7 @@
 
 #include "pcfx.h"
 #include "rainbow.h"
+#include "hwcheck.h"
 
 // ---- build-time toggle, declared here so the logging below can read it ----
 // RB_NULLRUN_HOLD: candidate fix for the rectangular blocks in the Disc B
@@ -581,12 +582,20 @@ void RAINBOW_SwapBuffers(void)
  RasterReadPos = 0;
 }
 
-void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
+// Hardware checks (hwcheck.h) on the RAINBOW strip stream.
+static uint32 hw_strip;			// strip number within the current transfer
+static const int32 HW_BIG_STRIP = 2844;	// largest strip size field on Hudson's Far East of Eden disc (all 38,187 frames)
+
+void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
 {
    uint8 block_type;
    int32 block_size;
    int icount;
    int which_buffer = DecodeBufferWhichRead ^ 1;
+   uint32 hw_hdr_pos = 0;		// KRAM byte position of the strip's 0xFF
+   int32 hw_size = 0;		// the strip's size field
+   bool hw_blank = false;		// strict mode: the console does not show this strip
+   const bool hw_was_garbage = GarbageData;
 
    if(!(Control & 0x01))
    {
@@ -599,6 +608,7 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
     FirstDecode = true;
     GarbageData = false;
     rb_row = 0;              // new transfer: back to the top strip row
+    hw_strip = 0;
    }
 
    if(GarbageData)
@@ -610,8 +620,13 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
    {
     do
     {
-     while(KING_RB_Fetch() != 0xFF && icount > 0)
+     for(;;)
+     {
+      hw_hdr_pos = KING_RB_ReadPos();
+      if(KING_RB_Fetch() == 0xFF || icount <= 0)
+       break;
       icount--;
+     }
 
      block_type = KING_RB_Fetch();
      //if(icount > 0 && block_type != 0xF0 && block_type != 0xF1 && block_type != 0xF2 && block_type != 0xF3 && block_type != 0xF8 && block_type != 0xFF)
@@ -627,6 +642,7 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
      tmp |= KING_RB_Fetch() << 0;
 
      block_size = (int16)tmp;
+     hw_size = tmp;
     }
 
     block_size -= 2;
@@ -644,12 +660,53 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
    //printf("%d\n", icount);
    if(icount <= 0)
    {
+    // No strip header within 512 bytes of where the last strip ended.  Mednafen blanks the rest of the
+    // transfer; reported once a transfer.
+    // At the transfer's first strip this happens on Hudson's own discs when a movie's transfer starts
+    // before its data is in KRAM (information only); after a strip has been found it is a fault in the
+    // stream.
+    if(HWCheck_On() && !hw_was_garbage)
+     HWCheck_Report(hw_strip ? HWC_NO_STRIP : HWC_NO_DATA, "strip %u of the transfer: no strip header within 512 bytes; the search ended at KRAM byte 0x%05x", (unsigned)hw_strip + 1, (unsigned)(KING_RB_ReadPos() & 0x7FFFF));
     FXDBG("Garbage data.");
     GarbageData = true;
     //printf("Dooom: %d\n");
     DecodeFormat[which_buffer] = 0;
     memset(DecodeBuffer[which_buffer], 0, 0x2000);
     goto BufferNoDecode;
+   }
+
+   if(HWCheck_On())
+   {
+    // Strip header on an odd byte.
+    // Console basis: Far East of Eden English patch r5 (2026-12-05).  Re-encoded strips of odd size put
+    // the next strip's header on an odd byte; the console showed those strips black (title screen,
+    // opening name banners), Mednafen showed them whole.  Padding every strip to an even size (r6)
+    // removed the bars on the console.  KRAM is 16 bits wide.  What the console shows in the strip's
+    // place is taken from the capture (black); strict mode leaves the strip out of the picture.
+    if(hw_hdr_pos & 1)
+    {
+     HWCheck_Report(HWC_ODD_STRIP, "strip %u of the transfer starts on odd KRAM byte 0x%05x (type %02x, size %d)", (unsigned)hw_strip + 1, (unsigned)(hw_hdr_pos & 0x7FFFF), block_type, (int)hw_size);
+     hw_blank |= HWCheck_Strict();
+    }
+
+    // Larger than any strip on Hudson's Far East of Eden disc.  Information only (log, no tag): not shown
+    // to cause a fault: Hudson's Battle Heat has strips up to 3,256 bytes and Zenki FX up to 3,062, and both
+    // play cleanly.
+    if(hw_size > HW_BIG_STRIP)
+     HWCheck_Report(HWC_BIG_STRIP, "strip %u of the transfer at KRAM byte 0x%05x has size %d (largest on Hudson's Far East of Eden disc %d)", (unsigned)hw_strip + 1, (unsigned)(hw_hdr_pos & 0x7FFFF), (int)hw_size, (int)HW_BIG_STRIP);
+
+    // No zero byte after the transfer's last strip.
+    // Console basis: GhostWing FX r33 to r35 (2026-12-05).  Frames whose packet filled its 10,240-byte
+    // slot left no zero byte after the last strip; the console showed that strip black for the frame
+    // (55 times in 75 s), Mednafen showed it whole.  Re-encoding every frame to leave 16 zero bytes or
+    // more (r36) removed it on the console.  Hudson's discs play cleanly on the console with 1, 8, 9 or
+    // 10 zero bytes there (Far East of Eden and Queen of Queens replays, 2026-12-08), so only none is a
+    // fault.
+    if(LastBlock && KING_RB_Peek(hw_hdr_pos, 2 + hw_size))
+    {
+     HWCheck_Report(HWC_STRIP_TAIL, "last strip (%u of the transfer) ends at KRAM byte 0x%05x with no zero byte after it (next byte %02x)", (unsigned)hw_strip + 1, (unsigned)((hw_hdr_pos + 2 + hw_size) & 0x7FFFF), KING_RB_Peek(hw_hdr_pos, 2 + hw_size));
+     hw_blank |= HWCheck_Strict();
+    }
    }
 
    if(block_type == 0xf8 || block_type == 0xff)
@@ -983,6 +1040,14 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
      const bool starved = (rb_starve_bytes > RB_STARVE_THRESHOLD);
      const bool condemned = (first_bad >= 0) || starved;
 
+     // The strip's data lost its place: the decoded picture measures as noise, or the data ran out before
+     // the strip's 16 columns were decoded.  Console basis: Queen of Queens (2026-07): at the strips this
+     // repair catches, the console showed a thin seam and a skip, Mednafen without the repair a band of
+     // coloured noise.  The repair above is unchanged by pcfx.hwcheck.
+     if(HWCheck_On() && condemned)
+      HWCheck_Report(HWC_STRIP_SHORT, "strip %u of the transfer (KRAM byte 0x%05x, size %d): %s%s%s, ran %d bytes short", (unsigned)hw_strip + 1, (unsigned)(hw_hdr_pos & 0x7FFFF), (int)hw_size,
+	(first_bad >= 0) ? "picture decodes as noise" : "", ((first_bad >= 0) && starved) ? " and " : "", starved ? "data ran out" : "", (int)rb_starve_bytes);
+
      if(RB_FIX_NOISY_COLUMNS && condemned && rb_row_cache_valid[row])
      {
       // Preferred repair: hold this strip row from the previous frame.
@@ -1091,6 +1156,10 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
    // KING_RB_Fetch();
 
   BufferNoDecode: ;
+
+ if(hw_blank)
+  DecodeFormat[which_buffer] = -1;	// strict hardware check: not shown (transparent, as an empty strip)
+ hw_strip++;
 
  // Advance the strip row for EVERY block, not just decoded YUV ones.
  //

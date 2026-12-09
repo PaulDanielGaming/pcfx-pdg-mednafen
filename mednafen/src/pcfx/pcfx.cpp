@@ -29,6 +29,8 @@
 #include "rainbow.h"
 #include "huc6273.h"
 #include "fxscsi.h"
+#include "hwcheck.h"
+#include <mednafen/video/text.h>
 #include <mednafen/cdrom/scsicd.h>
 #include <mednafen/mempatcher.h>
 #include <mednafen/cdrom/CDInterface.h>
@@ -74,6 +76,7 @@ static uint32 VDCWritePace = 0;		// pcfx.vdc_write_pace: clocks from a HuC6270 V
 static v810_timestamp_t VDCWriteFreeTS[2];	// when each HuC6270 takes its next VRAM data write
 static uint32 VDCReadPace = 0;		// pcfx.vdc_read_pace: clocks from a HuC6270 VRAM read (VRR read or MARR write) until the next word is ready
 static v810_timestamp_t VDCReadFreeTS[2];	// when each HuC6270 has its next VRAM read word ready
+static bool VDCReadAfterMARR[2];		// a MARR write since the last VRAM read (pcfx.hwcheck)
 
 // A CPU halfword write to a HuC6270 data port (port or memory-mapped) while the address register selects VWR
 // (register 2): wait until the chip takes it, then charge the pace from there.  Byte writes are not paced (not measured).
@@ -93,10 +96,19 @@ static INLINE void VDCWritePaceCheck(v810_timestamp_t &timestamp, const unsigned
 // starts the first fetch.  Console basis: diagnostic disc D4 test 11 on a real PC-FX (60 fps capture at 720x480,
 // 2026-11-30): back-to-back IN.H from VRR 23.7 to 24.0 clocks in display, blanking and burst mode, against 7.0 stock;
 // the status register 7.0 on both.
+static void HWCheck_VDCEarlyRead(const unsigned chip, const int32 early);
+
 static INLINE void VDCReadPaceCheck(v810_timestamp_t &timestamp, const unsigned chip)
 {
  if(!VDCReadPace || (Last_VDC_AR[chip] & 0x1F) != 0x02)
   return;
+
+ if(VDCReadAfterMARR[chip])
+ {
+  VDCReadAfterMARR[chip] = false;
+  if(timestamp < VDCReadFreeTS[chip])
+   HWCheck_VDCEarlyRead(chip, VDCReadFreeTS[chip] - timestamp);
+ }
 
  if(timestamp < VDCReadFreeTS[chip])
   timestamp = VDCReadFreeTS[chip];
@@ -107,7 +119,306 @@ static INLINE void VDCReadPaceCheck(v810_timestamp_t &timestamp, const unsigned 
 static INLINE void VDCMARRWriteCheck(v810_timestamp_t timestamp, const unsigned chip)
 {
  if(VDCReadPace && (Last_VDC_AR[chip] & 0x1F) == 0x01)
+ {
   VDCReadFreeTS[chip] = timestamp + 2 + VDCReadPace;
+  VDCReadAfterMARR[chip] = true;
+ }
+}
+
+
+//
+// Hardware checks (pcfx.hwcheck, hwcheck.h).  Each rule is a condition found on a real PC-FX with a
+// patch or homebrew disc that the console handled differently from Mednafen; the rules' own
+// comments, at their call sites, give the console result behind each one.
+//
+unsigned HWCheck_Mode = HWCHECK_OFF;
+uint32 HWCheck_Frame = 0;			// frames emulated since the game was loaded
+static bool HWCheck_OSD = true;			// pcfx.hwcheck_osd
+static unsigned HWCheck_Corner = 3;		// pcfx.hwcheck_osd_corner: 0 top left, 1 top right, 2 bottom left, 3 bottom right
+static bool HWCheck_LogOn = true;		// pcfx.hwcheck_log
+static std::unique_ptr<FileStream> HWCheck_Log;
+static std::string HWCheck_LogPath;
+static uint64 HWCheck_Count[HWC_COUNT];		// occurrences this session
+static uint32 HWCheck_Last[HWC_COUNT];		// frame of the last occurrence plus 1; 0 never
+static uint32 HWCheck_Tag[HWC_COUNT];		// occurrences since the rule's tag came up
+static uint32 HWCheck_LogSec[HWC_COUNT];	// second (of emulated frames) of the log lines counted below
+static uint32 HWCheck_LogN[HWC_COUNT];		// log lines this second
+static uint64 HWCheck_Unlisted[HWC_COUNT];	// occurrences counted but not listed (over the log limit)
+
+static const unsigned HWCHECK_TAG_FRAMES = 180;		// a tag stays up 3 s after its rule's last occurrence
+static const unsigned HWCHECK_LOG_PER_SEC = 20;		// log lines per rule per second of emulation
+
+static const struct
+{
+ const char* key;	// in the log
+ const char* tag;	// on screen
+ bool on_screen;	// false: log only (information, fires on Hudson's own discs too)
+} HWCheck_Rules[HWC_COUNT] =
+{
+ { "odd_strip",      "ODD STRIP",      true },
+ { "strip_tail",     "STRIP TAIL",     true },
+ { "big_strip",      "BIG STRIP",      false },
+ { "strip_short",    "STRIP SHORT",    true },
+ { "no_strip",       "NO STRIP",       true },
+ { "no_data",        "NO DATA",        false },
+ { "rotation_slots", "ROTATION SLOTS", true },
+ { "vdc_early_read", "VDC EARLY READ", false },
+ { "cd_wait",        "CD WAIT",        false },
+};
+
+static const char* HWCheck_ModeName(void)
+{
+ return (HWCheck_Mode == HWCHECK_STRICT) ? "strict" : ((HWCheck_Mode == HWCHECK_REPORT) ? "report" : "off");
+}
+
+static void HWCheck_OpenLog(void)
+{
+ if(HWCheck_Log || !HWCheck_LogOn || !HWCheck_On() || !MDFNGameInfo)
+  return;
+
+ try
+ {
+  HWCheck_LogPath = MDFN_GetBaseDirectory() + PSS + "pcfx_hwcheck.log";
+  HWCheck_Log.reset(new FileStream(HWCheck_LogPath, FileStream::MODE_WRITE));
+  HWCheck_Log->print_format("PC-FX PDG Mednafen hardware check log\nGame: %s\nMode: %s\nStarted at frame %u\n\n", MDFNGameInfo->name.c_str(), HWCheck_ModeName(), HWCheck_Frame);
+  HWCheck_Log->flush();
+ }
+ catch(std::exception& e)
+ {
+  HWCheck_Log.reset();
+  MDFN_Notify(MDFN_NOTICE_WARNING, _("pcfx.hwcheck: the log could not be opened: %s"), e.what());
+ }
+}
+
+static void HWCheck_CloseLog(void)
+{
+ if(!HWCheck_Log)
+  return;
+
+ try
+ {
+  HWCheck_Log->print_format("\nSummary at frame %u (mode %s)\n", HWCheck_Frame, HWCheck_ModeName());
+  for(unsigned r = 0; r < HWC_COUNT; r++)
+   HWCheck_Log->print_format("  %-15s %8llu%s\n", HWCheck_Rules[r].key, (unsigned long long)HWCheck_Count[r], HWCheck_Rules[r].on_screen ? "" : "  (information)");
+  HWCheck_Log->close();
+ }
+ catch(std::exception& e)
+ {
+  MDFN_Notify(MDFN_NOTICE_WARNING, _("pcfx.hwcheck: the log could not be written: %s"), e.what());
+ }
+ HWCheck_Log.reset();
+}
+
+void HWCheck_Report(unsigned rule, const char* format, ...)
+{
+ if(!HWCheck_On() || rule >= HWC_COUNT)
+  return;
+
+ HWCheck_Count[rule]++;
+ if(!HWCheck_Last[rule] || (HWCheck_Frame + 1 - HWCheck_Last[rule]) > HWCHECK_TAG_FRAMES)
+  HWCheck_Tag[rule] = 0;
+ HWCheck_Tag[rule]++;
+ HWCheck_Last[rule] = HWCheck_Frame + 1;
+
+ if(!HWCheck_Log)
+  return;
+
+ const uint32 sec = HWCheck_Frame / 60;
+
+ if(HWCheck_LogSec[rule] != sec)
+ {
+  HWCheck_LogSec[rule] = sec;
+  HWCheck_LogN[rule] = 0;
+ }
+
+ if(HWCheck_LogN[rule] >= HWCHECK_LOG_PER_SEC)
+ {
+  HWCheck_Unlisted[rule]++;
+  return;
+ }
+ HWCheck_LogN[rule]++;
+
+ char buf[256];
+ va_list ap;
+
+ va_start(ap, format);
+ trio_vsnprintf(buf, sizeof(buf), format, ap);
+ va_end(ap);
+
+ try
+ {
+  if(HWCheck_Unlisted[rule])
+  {
+   HWCheck_Log->print_format("frame %8u  %-15s (%llu more since the last line, over the limit of %u a second)\n", HWCheck_Frame, HWCheck_Rules[rule].key, (unsigned long long)HWCheck_Unlisted[rule], HWCHECK_LOG_PER_SEC);
+   HWCheck_Unlisted[rule] = 0;
+  }
+  HWCheck_Log->print_format("frame %8u  %-15s %s\n", HWCheck_Frame, HWCheck_Rules[rule].key, buf);
+ }
+ catch(std::exception& e)
+ {
+  HWCheck_Log.reset();
+  MDFN_Notify(MDFN_NOTICE_WARNING, _("pcfx.hwcheck: the log could not be written: %s"), e.what());
+ }
+}
+
+// A read of VRR that comes before the word set by a MARR write is ready (pcfx.vdc_read_pace).
+// Console basis: Zenki FX English patch r7 (2026-11-06).  The patch set MARR, selected VRR and read
+// at once; on the console the read did not return the word at the new address (the character
+// select names stayed Japanese), while Mednafen held the CPU until the word was ready and returned
+// it.  What the console returns for an early read is not measured, so strict mode does not change it.
+// Information only (log, no tag): Hudson's Zenki FX reads 4 and 8 clocks early in its first 40 s and
+// plays cleanly on the console; how early a read must be to fail is not measured.
+static void HWCheck_VDCEarlyRead(const unsigned chip, const int32 early)
+{
+ if(HWCheck_On())
+  HWCheck_Report(HWC_VDC_EARLY_READ, "HuC6270-%c VRR read %d CPU clocks before the word set by MARR is ready, raster %u", 'A' + chip, (int)early, (unsigned)KING_RasterCounter());
+}
+
+// The tags of rules that fired in the last 3 s, each on a black box in a corner of the picture
+// (pcfx.hwcheck_osd_corner), so they show in screenshots, recordings and a capture of the screen.
+static void HWCheck_EndFrame(EmulateSpecStruct* espec)
+{
+ if(!HWCheck_On())
+  return;
+
+ if(HWCheck_OSD && espec->surface && !espec->skip)
+ {
+  MDFN_Surface* sf = espec->surface;
+  const MDFN_Rect& dr = espec->DisplayRect;
+  const uint32 fg = sf->MakeColor(255, 72, 72);
+  const uint32 bg = sf->MakeColor(0, 0, 0);
+  const int32 fh = GetFontHeight(MDFN_FONT_6x9) + 1;
+  char txt[HWC_COUNT][48];
+  unsigned n = 0;
+
+  for(unsigned r = 0; r < HWC_COUNT; r++)
+  {
+   if(!HWCheck_Rules[r].on_screen || !HWCheck_Last[r] || (HWCheck_Frame + 1 - HWCheck_Last[r]) > HWCHECK_TAG_FRAMES)
+    continue;
+
+   trio_snprintf(txt[n], sizeof(txt[n]), "HW %s x%u", HWCheck_Rules[r].tag, HWCheck_Tag[r]);
+   n++;
+  }
+
+  const bool right = (HWCheck_Corner & 1);
+  const bool bottom = (HWCheck_Corner & 2);
+  int32 y = bottom ? (dr.y + dr.h - (int32)n * fh - 2) : (dr.y + 2);
+
+  for(unsigned i = 0; i < n; i++, y += fh)
+  {
+   if(y < 1 || (y + fh) > sf->h)
+    continue;
+
+   const int32 w = GetTextPixLength(txt[i], MDFN_FONT_6x9);
+   const int32 lw = (espec->LineWidths[0] != ~0) ? espec->LineWidths[y] : dr.w;
+   const int32 x = right ? (dr.x + lw - w - 3) : (dr.x + 2);
+
+   for(int32 yy = y - 1; yy < y + fh - 1; yy++)
+   {
+    uint32* row = sf->pixels + yy * sf->pitchinpix;
+
+    for(int32 xx = std::max<int32>(0, x - 2); xx < std::min<int32>(sf->w, x + w + 2); xx++)
+     row[xx] = bg;
+   }
+   DrawText(sf, x, y, txt[i], fg, MDFN_FONT_6x9);
+  }
+ }
+
+ HWCheck_Frame++;
+
+ if(HWCheck_Log && !(HWCheck_Frame % 60))
+ {
+  try
+  {
+   HWCheck_Log->flush();
+  }
+  catch(std::exception& e)
+  {
+   HWCheck_Log.reset();
+   MDFN_Notify(MDFN_NOTICE_WARNING, _("pcfx.hwcheck: the log could not be written: %s"), e.what());
+  }
+ }
+}
+
+// CD reads that wait long for the drive (scsicd.cpp, pcfx.cd_seek_model timing).  Information only:
+// Hudson's discs wait 2 to 4 s on spin-up after an idle too.  The log gives the timeline of long waits
+// to set against a console capture.
+static void HWCheck_CDWait(uint32 sa, uint32 sc, double total_ms, double seek_ms, double reset_ms, double spin_ms)
+{
+ if(total_ms >= 2000)
+  HWCheck_Report(HWC_CD_WAIT, "read of %u sectors at LBA %u waits %.0f ms (seek %.0f, after reset %.0f, spin-up %.0f)", (unsigned)sc, (unsigned)sa, total_ms, seek_ms, reset_ms, spin_ms);
+}
+
+static void HWCheck_ReadSettings(void)
+{
+ const unsigned old_mode = HWCheck_Mode;
+
+ HWCheck_Mode = MDFN_GetSettingUI("pcfx.hwcheck");
+ HWCheck_OSD = MDFN_GetSettingB("pcfx.hwcheck_osd");
+ HWCheck_Corner = MDFN_GetSettingUI("pcfx.hwcheck_osd_corner") & 3;
+ HWCheck_LogOn = MDFN_GetSettingB("pcfx.hwcheck_log");
+
+ if(!HWCheck_On() || !HWCheck_LogOn)
+  HWCheck_CloseLog();
+ else if(!HWCheck_Log)
+  HWCheck_OpenLog();
+ else if(old_mode != HWCheck_Mode)
+ {
+  try
+  {
+   HWCheck_Log->print_format("frame %8u  mode now %s\n", HWCheck_Frame, HWCheck_ModeName());
+  }
+  catch(std::exception& e)
+  {
+   HWCheck_Log.reset();
+  }
+ }
+
+ SCSICD_SetReadDelayHook(HWCheck_On() ? HWCheck_CDWait : nullptr);
+}
+
+static void HWCheck_SettingChanged(const char* name)
+{
+ if(MDFNGameInfo && MDFNGameInfo->shortname && !strcmp(MDFNGameInfo->shortname, "pcfx"))
+  HWCheck_ReadSettings();
+}
+
+static void HWCheck_Start(void)
+{
+ HWCheck_CloseLog();
+ HWCheck_Frame = 0;
+ memset(HWCheck_Count, 0, sizeof(HWCheck_Count));
+ memset(HWCheck_Last, 0, sizeof(HWCheck_Last));
+ memset(HWCheck_Tag, 0, sizeof(HWCheck_Tag));
+ memset(HWCheck_LogSec, 0, sizeof(HWCheck_LogSec));
+ memset(HWCheck_LogN, 0, sizeof(HWCheck_LogN));
+ memset(HWCheck_Unlisted, 0, sizeof(HWCheck_Unlisted));
+ HWCheck_Mode = HWCHECK_OFF;
+ HWCheck_ReadSettings();
+}
+
+static void HWCheck_Stop(void)
+{
+ if(HWCheck_On())
+ {
+  bool any = false;
+
+  for(unsigned r = 0; r < HWC_COUNT; r++)
+   if(HWCheck_Count[r] && HWCheck_Rules[r].on_screen)
+   {
+    if(!any)
+     MDFN_printf(_("Hardware checks (pcfx.hwcheck %s):\n"), HWCheck_ModeName());
+    MDFN_printf("  %s: %llu\n", HWCheck_Rules[r].key, (unsigned long long)HWCheck_Count[r]);
+    any = true;
+   }
+  if(!any)
+   MDFN_printf(_("Hardware checks (pcfx.hwcheck %s): none fired.\n"), HWCheck_ModeName());
+  if(HWCheck_Log)
+   MDFN_printf(_("Hardware check log: %s\n"), HWCheck_LogPath.c_str());
+ }
+ HWCheck_CloseLog();
+ SCSICD_SetReadDelayHook(nullptr);
+ HWCheck_Mode = HWCHECK_OFF;
 }
 
 static bool WantHuC6273 = false;
@@ -397,6 +708,8 @@ static void Emulate(EmulateSpecStruct *espec)
   }
   luma_frame++;
  }
+ HWCheck_EndFrame(espec);
+
  espec->MasterCycles = v810_timestamp - new_base_ts;
 
  PCFX_V810.ResetTS(new_base_ts);
@@ -1147,6 +1460,8 @@ static MDFN_COLD void LoadCD(std::vector<CDInterface*> *CDInterfaces)
   MDFN_printf(_("Emulated CD-ROM drive speed: %ux\n"), (unsigned int)MDFN_GetSettingUI("pcfx.cdspeed"));
 
   PCFX_Power();
+
+  HWCheck_Start();
  }
  catch(...)
  {
@@ -1188,6 +1503,8 @@ static void SaveBackupMemory(void)
 
 static MDFN_COLD void CloseGame(void)
 {
+ HWCheck_Stop();
+
  try
  {
   SaveBackupMemory();
@@ -1264,6 +1581,23 @@ static void StateAction(StateMem *sm, const unsigned load, const bool data_only)
  //printf("0x%08x, %d %d %d %d\n", load, next_pad_ts, next_timer_ts, next_adpcm_ts, next_king_ts);
 }
 
+static const MDFNSetting_EnumList HWCheck_List[] =
+{
+ { "off", HWCHECK_OFF, gettext_noop("Off") },
+ { "report", HWCHECK_REPORT, gettext_noop("Report"), gettext_noop("Log and show each occurrence; emulation unchanged.") },
+ { "strict", HWCHECK_STRICT, gettext_noop("Strict"), gettext_noop("Report, and do what the console did where the console has confirmed it.") },
+ { NULL, 0 },
+};
+
+static const MDFNSetting_EnumList HWCheck_Corner_List[] =
+{
+ { "top_left", 0, gettext_noop("Top left") },
+ { "top_right", 1, gettext_noop("Top right") },
+ { "bottom_left", 2, gettext_noop("Bottom left") },
+ { "bottom_right", 3, gettext_noop("Bottom right") },
+ { NULL, 0 },
+};
+
 static const MDFNSetting_EnumList V810Mode_List[] =
 {
  { "fast", (int)V810_EMU_MODE_FAST, gettext_noop("Fast Mode"), gettext_noop("Fast mode trades timing accuracy, cache emulation, and executing from hardware registers and RAM not intended for code use for performance.")},
@@ -1299,6 +1633,10 @@ static const MDFNSetting PCFXSettings[] =
   { "pcfx.internal_bram_size_kbytes", MDFNSF_EMU_STATE | MDFNSF_CAT_PATH, gettext_noop("Size of internal Backup memory file, in kilobytes. Intended for developers only."), NULL, MDFNST_UINT, "32", "32", "128" },
   { "pcfx.external_bram_size_kbytes", MDFNSF_EMU_STATE | MDFNSF_CAT_PATH, gettext_noop("Size of external Backup memory file, in kilobytes (i.e. FX-BMP cartridge)."), NULL, MDFNST_UINT, "128", "128", "8192" },
   { "pcfx.main_memory_size_mbytes", MDFNSF_EMU_STATE | MDFNSF_CAT_PATH, gettext_noop("Size of main memory, in megabytes (original console was 2)."), NULL, MDFNST_UINT, "2", "2", "8" },
+  { "pcfx.hwcheck", MDFNSF_NOFLAGS, gettext_noop("Hardware checks: conditions a real PC-FX handles differently from Mednafen."), gettext_noop("Each check is a condition found on a real PC-FX with a patch or homebrew disc that the console showed as a fault while Mednafen played it cleanly. Report: every occurrence goes to pcfx_hwcheck.log in the Mednafen folder and a red tag shows in a corner of the picture; emulation is unchanged. Strict: as report, and the emulator does what the console did, for the checks the console has confirmed (movie strips on odd bytes, and a frame's last strip with no zero byte after it, are not shown; a rotated BG0 without all eight fetch slots of its bank is not drawn)."), MDFNST_ENUM, "off", NULL, NULL, NULL, HWCheck_SettingChanged, HWCheck_List },
+  { "pcfx.hwcheck_osd", MDFNSF_NOFLAGS, gettext_noop("Show hardware check tags on the picture."), gettext_noop("A red tag on a black box for each check that fired in the last 3 seconds, with its count, in the corner set by pcfx.hwcheck_osd_corner. It is drawn into the emulated picture, so it shows in screenshots and recordings."), MDFNST_BOOL, "1", NULL, NULL, NULL, HWCheck_SettingChanged },
+  { "pcfx.hwcheck_osd_corner", MDFNSF_NOFLAGS, gettext_noop("Corner of the picture for the hardware check tags."), NULL, MDFNST_ENUM, "bottom_right", NULL, NULL, NULL, HWCheck_SettingChanged, HWCheck_Corner_List },
+  { "pcfx.hwcheck_log", MDFNSF_NOFLAGS, gettext_noop("Write hardware checks to pcfx_hwcheck.log."), gettext_noop("The log is in the Mednafen folder and starts afresh each time a game is loaded. It lists every occurrence (at most 20 a second for each check) with the frame number and details, and ends with a count for each check."), MDFNST_BOOL, "1", NULL, NULL, NULL, HWCheck_SettingChanged },
   { "pcfx.cd_seek_model", MDFNSF_NOFLAGS, gettext_noop("Simulated CD seek latency model."), gettext_noop("1: seek times measured on a real PC-FX (diagnostic disc D1, tests 02 to 05, read from a 60 fps capture at 720x480 of the console's video output, 2026-11-27). 0: the PC Engine CD seek curve scaled by pcfx.cd_seek_scale, pcfx.cd_seek_floor_scale and pcfx.cd_seek_scale_back, whose defaults are the fit of 2026-11-03 to load gaps in a console capture of Queen of Queens."), MDFNST_UINT, "1", "0", "1" },
   { "pcfx.cd_seek_scale", MDFNSF_NOFLAGS, gettext_noop("Scale factor for simulated CD seek latency, forward seeks (pcfx.cd_seek_model 0)."), gettext_noop("Scales the head-travel delay for reads ahead of the current head position. 0 disables the delay; 1.0 is the full PC Engine seek curve, which was not measured on a PC-FX. 0.35 is calibrated against load gaps in a real PC-FX capture of Queen of Queens."), MDFNST_FLOAT, "0.35", "0.0", "2.0" },
   { "pcfx.cd_seek_floor_scale", MDFNSF_NOFLAGS, gettext_noop("Scale for the floor of the simulated CD seek latency, forward seeks (pcfx.cd_seek_model 0)."), gettext_noop("The seek curve's value for a same-spot read is scaled by this and the travel above it by pcfx.cd_seek_scale. Negative: pcfx.cd_seek_scale is used for both."), MDFNST_FLOAT, "-1", "-1", "10" },

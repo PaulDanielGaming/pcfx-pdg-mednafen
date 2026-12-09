@@ -211,6 +211,14 @@ static uint32 head_pos; // not added into savestates
 
 static int32 CDReadTimer;
 
+// Called on each read with the delay charged before its data and its parts (PC-FX timing model).
+static void (*ReadDelayHook)(uint32 sa, uint32 sc, double total_ms, double seek_ms, double reset_ms, double spin_ms) = nullptr;
+
+void SCSICD_SetReadDelayHook(void (*hook)(uint32 sa, uint32 sc, double total_ms, double seek_ms, double reset_ms, double spin_ms))
+{
+ ReadDelayHook = hook;
+}
+
 // QoQ private build: PC-FX drive read-ahead model, calibrated against a 60 fps capture of a real PC-FX playing an
 // original Queen of Queens disc (Disc A intro and Disc B scenario intro).  Settings are registered in pcfx.cpp and
 // read at each READ command.
@@ -2313,6 +2321,9 @@ static void DoREADBase(uint32 sa, uint32 sc)
     fprintf(stderr, "DRV t=%.3f head=%u sa=%u n=%u x=%.1f seek=%.1f reset=%.1f spin=%.1f idle=%.2f ahead=%d\n",
 	(double)monotonic_timestamp / System_Clock, (unsigned)log_head, (unsigned)sa, (unsigned)sc, log_x, log_base_ms, log_reset_ms, log_spin_ms, log_idle_s, ahead_hit ? 1 : (ahead_stream ? 2 : 0));
   }
+
+  if(ReadDelayHook)
+   ReadDelayHook(sa, sc, seekms, log_base_ms, log_reset_ms, log_spin_ms);
 
   CDReadTimer += ((uint64) System_Clock * seekms) / 1000;
 

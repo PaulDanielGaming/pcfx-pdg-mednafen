@@ -60,6 +60,7 @@ static void PCFX_RebuildGammaLUT(double gamma)
 #include <mednafen/cdrom/scsicd.h>
 #include "interrupt.h"
 #include "rainbow.h"
+#include "hwcheck.h"
 #include "soundbox.h"
 #include "input.h"
 #include "timer.h"
@@ -713,6 +714,25 @@ uint8 KING_RB_Fetch(void)
  king->RAINBOWKRAMReadPos = ((king->RAINBOWKRAMReadPos + 1) & 0x3FFFF) | (king->RAINBOWKRAMReadPos & 0x40000);
 
  return(ret);
+}
+
+// Hardware checks (hwcheck.h): the byte position the next KING_RB_Fetch() reads, and a byte at an
+// offset from a position, read without moving the RAINBOW read position.
+uint32 KING_RB_ReadPos(void)
+{
+ return king->RAINBOWKRAMReadPos;
+}
+
+uint8 KING_RB_Peek(uint32 pos, uint32 offset)
+{
+ const uint32 p = ((pos + offset) & 0x3FFFF) | (pos & 0x40000);
+
+ return king->RainbowPagePtr[(p >> 1) & 0x3FFFF] >> ((p & 1) * 8);
+}
+
+uint32 KING_RasterCounter(void)
+{
+ return fx_vce.raster_counter;
 }
 
 // K-BUS arbitration (pcfx.kbus_arbitration) and the displayable plane table
@@ -2242,6 +2262,47 @@ static INLINE int32 max(int32 a, int32 b)
  return(b);
 }
 
+// Hardware check (hwcheck.h, HWC_ROTATION_SLOTS): true when BG0 is rotated, shown (priority not 0),
+// and the microprogram gives it fewer than all eight fetch slots of the KRAM bank holding its CG.
+// Reported once a frame.
+// Console basis: GhostWing FX giant test disc 3 (real PC-FX, 60 fps capture, 2026-12-08).  A
+// rotated 256-colour BG0 with all eight slots of its bank (passes A and D) showed whole and steady;
+// in passes B, C and E, where the rotated plane shared the bank's slots with other planes, the
+// console drew nothing of it.  Mednafen drew it in all five.  Hudson C6272 (via the Wolfenstein 3D
+// port's notes, 2026-11-18): a rotated plane needs one KRAM fetch per dot, all eight slots.
+static bool RotationSlotsShort(void)
+{
+ static uint32 reported_frame = ~0U;
+
+ if(!(king->priority & 0x1000) || !(king->priority & 0x7) || !(king->bgmode & 0x7))
+  return false;
+
+ const unsigned base = ((king->BGCGAddr[0] * 1024) & 0x20000) ? 0x8 : 0x0;
+ unsigned slots = 0;
+
+ for(unsigned i = 0; i < 8; i++)
+ {
+  const unsigned mpd = king->MPROGData[base + i];
+
+  if(!(mpd & 0x100) && ((mpd >> 6) & 0x3) == 0 && (mpd & 0x20))
+   slots++;
+ }
+
+ if(slots >= 8)
+  return false;
+
+ if(reported_frame != HWCheck_Frame)
+ {
+  reported_frame = HWCheck_Frame;
+  HWCheck_Report(HWC_ROTATION_SLOTS, "rotated BG0 has %u of the 8 fetch slots of KRAM bank %c (CG at word 0x%05x), raster %u; microprogram %03x %03x %03x %03x %03x %03x %03x %03x",
+	slots, base ? 'B' : 'A', (unsigned)(king->BGCGAddr[0] * 1024), (unsigned)fx_vce.raster_counter,
+	king->MPROGData[base + 0], king->MPROGData[base + 1], king->MPROGData[base + 2], king->MPROGData[base + 3],
+	king->MPROGData[base + 4], king->MPROGData[base + 5], king->MPROGData[base + 6], king->MPROGData[base + 7]);
+ }
+
+ return true;
+}
+
 static void DrawBG(uint32 *target, int n, bool sub)
 {
  // Size out-of-bounds behaves as if the size is at its minimum, with caveats(TO BE INVESTIGATED).
@@ -2858,7 +2919,7 @@ static void DrawActive(void)
     // If we ever change the emulation time range from the current 0 through 262/263, we will need to readjust this
     // statement to prevent the previous frame's skip value to mess up the current frame's graphics data, since
     // RAINBOW data is delayed by 16 scanlines from when it's decoded(16 + 15 maximum delay).
-    RAINBOW_DecodeBlock(FirstDecode, skip && fx_vce.raster_counter < 246);
+    RAINBOW_DecodeBlock(FirstDecode, skip && fx_vce.raster_counter < 246, !king->RAINBOWBlockCount);
    }
   }
 
@@ -2960,6 +3021,8 @@ static void DrawActive(void)
    }
    if((king->MPROGControl & 0x1) && !(PlaneTableStrict && !PlaneCombinationListed()))
    {
+    const bool rotation_short = HWCheck_On() && RotationSlotsShort();
+
     for(int prio = 1; prio <= 7; prio++)
     {
      for(int x = 0; x < 4; x++)
@@ -2967,6 +3030,9 @@ static void DrawActive(void)
       int thisprio = (king->priority >> (x * 3)) & 0x7;
 
       if(BGLayerDisable & (1 << x)) continue;
+
+      if(x == 0 && rotation_short && HWCheck_Strict())
+       continue;
 
       if(thisprio == prio)
       {

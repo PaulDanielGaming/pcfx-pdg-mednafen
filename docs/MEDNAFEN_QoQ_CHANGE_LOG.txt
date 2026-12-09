@@ -1322,6 +1322,72 @@ PC-FX PDG Mednafen : change log
     scanlines, F4 alone still opening the menu.
 
 ================================================================
+20. HARDWARE CHECKS (Dec 8 2026)
+================================================================
+  WHAT
+    pcfx.hwcheck (off, report, strict) flags conditions that a
+    real PC-FX showed as faults on patch and homebrew discs while
+    Mednafen played them cleanly. Report writes each occurrence
+    to pcfx_hwcheck.log in the Mednafen folder and draws a red
+    tag on a black box in a corner of the picture; emulation is
+    unchanged. Strict also does what the console did, for the
+    checks the console has confirmed. Settings
+    pcfx.hwcheck_osd, pcfx.hwcheck_osd_corner, pcfx.hwcheck_log.
+    Menu: a Diagnostics page beside Accuracy, with the settings
+    and a table of the checks.
+  CHECKS
+    ODD STRIP       RAINBOW strip header on an odd KRAM byte.
+                    Far East of Eden r5 (black bars on the
+                    console). Strict: strip not shown.
+    STRIP TAIL      No zero byte after a transfer's last strip.
+                    GhostWing FX r33 to r35 (bottom strip black
+                    on the console). Strict: strip not shown.
+    STRIP SHORT     Strip data loses its place or runs out.
+                    Queen of Queens (seam and skip on the
+                    console). Report only.
+    NO STRIP        No header after earlier strips of a
+                    transfer. Report only.
+    ROTATION SLOTS  Rotated BG0 without all eight fetch slots of
+                    its bank. GhostWing FX giant test disc 3
+                    (plane not drawn on the console in passes B,
+                    C, E). Strict: BG0 not drawn.
+    Log only (information, no tag): BIG STRIP (over 2,844
+    bytes; Battle Heat has up to 3,256 and Zenki up to 3,062, and
+    both play cleanly), VDC EARLY READ (VRR read before the MARR
+    word is ready; Hudson's Zenki reads 4 and 8 clocks early and
+    plays cleanly), NO DATA (no
+    header at a transfer's first strip, as Hudson's discs do at
+    a movie's start), CD WAIT (reads waiting 2 s or more).
+  CODE
+    pcfx/hwcheck.h (new), pcfx.cpp (log, tags, settings, VRR
+    check), rainbow.cpp and rainbow.h (strip checks; the decode
+    call gets a last-block flag), king.cpp and king.h (RAINBOW
+    read position and peek, raster accessor, rotation check),
+    cdrom/scsicd.cpp and scsicd.h (read delay hook),
+    drivers/menu.cpp (Diagnostics page). No new source file to
+    compile, so no Makefile change.
+  TESTED (Linux)
+    Hudson's Queen of Queens Disc A, Far East of Eden, Battle
+    Heat and Zenki FX replays: tags only at Queen of Queens'
+    known defect. The first pass set the thresholds: Hudson's
+    discs leave 1, 8, 9 or 10 zero bytes after a transfer's last
+    strip, Battle Heat and Zenki have strips up to 3,256 bytes,
+    Zenki reads VRR 4 and 8 clocks early. Final build: Queen of
+    Queens 4 STRIP SHORT and 2 NO STRIP, nothing tagged on the
+    other three, the replays as before.
+    GhostWing FX giant test disc 3: ROTATION SLOTS in passes B,
+    C and E only; strict drew no giant in B, C and E and drew it
+    in A and D, matching the console capture.
+    Far East of Eden r5: ODD STRIP through the opening name
+    banners, black bars in strict as on the console; r7 clean.
+    Giant test disc 3 with a non-zero byte after the last strip
+    of every tenth frame: STRIP TAIL, bottom strip blank in
+    strict.
+  OPEN
+    What an early VRR read returns on the console; the console's
+    minimum gap after a transfer's last strip between 1 and 16.
+
+================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------
   All live in mednafen.cfg, no rebuild needed, and all are in
