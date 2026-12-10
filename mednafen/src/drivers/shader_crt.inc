@@ -183,6 +183,11 @@ class CRT_Chain
  unsigned history_pos;
  unsigned history_depth;	// highest OriginalHistory index any pass reads
  std::vector<float> param_values;
+ // The preset's mask size parameter (Guest masksize, Easymode MASK_SIZE), or -1. Unless the
+ // player sets it, it follows the picture's width on screen (see Run), so the mask keeps one
+ // size on screen at 1080p and 4K.
+ int mask_size_param;
+ bool mask_size_set;
 
  GLhandleARB copy_v, copy_f, copy_p;
  GLint copy_scale_loc;
@@ -376,6 +381,8 @@ void CRT_Chain::ApplyOverrides(const std::string& overrides)
      {
       param_values[i] = (float)v;
       applied = true;
+      if((int)i == mask_size_param)
+       mask_size_set = true;
       break;
      }
     }
@@ -430,8 +437,14 @@ CRT_Chain::CRT_Chain(OpenGL_Blitter* in_oblt, const CRT_PresetDesc* in_preset, c
   oblt->p_glUseProgramObjectARB(0);
 
   param_values.resize(preset->param_count);
+  mask_size_param = -1;
+  mask_size_set = false;
   for(unsigned i = 0; i < preset->param_count; i++)
+  {
    param_values[i] = preset->params[i].value;
+   if(!strcmp(preset->params[i].name, "masksize") || !strcmp(preset->params[i].name, "MASK_SIZE"))
+    mask_size_param = i;
+  }
   ApplyOverrides(overrides);
 
   MDFN_GL_TRY(oblt->p_glGenFramebuffers(1, &fbo));
@@ -649,6 +662,13 @@ void CRT_Chain::Run(GLuint src_tex, unsigned w, unsigned h, unsigned tw, unsigne
  const unsigned vp_w = dest_rect->w;
  const unsigned vp_h = dest_rect->h;
  const unsigned n = passes.size();
+
+ // Mask size from the picture's width on screen: 1 up to about 2160 pixels wide (1080p and
+ // 1440p), 2 at 4K (about 2880), and so on. The calibrated look (change log section 17) was set
+ // at 1440 pixels wide; this keeps the mask's stripes the same size on screen, which is about
+ // the same number of stripes across the picture, at every resolution (section 26).
+ if(mask_size_param >= 0 && !mask_size_set)
+  param_values[mask_size_param] = (float)std::max<int>(1, std::min<int>(4, (int)floor(vp_w / 1440.0 + 0.5)));
 
  oblt->p_glDisable(GL_BLEND);
 

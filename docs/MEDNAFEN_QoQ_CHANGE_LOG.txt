@@ -1,7 +1,7 @@
 ================================================================
 PC-FX PDG Mednafen : change log
                    : Paul Daniel
-                   : last updated 2026-12-09
+                   : last updated 2026-12-10
 ================================================================
 
   Five improvements, across four files and the OpenGL driver,
@@ -55,7 +55,7 @@ PC-FX PDG Mednafen : change log
   Shadoff. Section 8 has the details. Section 9 covers item 7,
   section 10 item 8, section 11 item 9 and section 12 item 10.
   Section 18 covers item 11, section 19 item 12.
-  Sections 15 to 17 and 25 cover item 5; section 15 also
+  Sections 15 to 17, 25 and 26 cover item 5; section 15 also
   covers the colour recalibration. RAVU (section 15) was
   removed on Dec 9 2026 (section 25).
 
@@ -1750,6 +1750,58 @@ PC-FX PDG Mednafen : change log
     build, both log the same 20 checks.
     Windows build compiles, warnings as before; not run on
     Windows.
+
+================================================================
+26. 1080p AND 4K (Dec 10 2026)
+----------------------------------------------------------------
+
+  QUESTION
+    The calibration (sections 17 and 25) was made with the
+    picture 1440 pixels wide and 5 screen rows per PC-FX line.
+    Whether it holds full screen at 1080p and 4K.
+
+  SCALES MEASURED (232 lines, pcfx.slstart 4 to slend 235)
+    1080p  pcfx.stretch aspect_mult2 (default)   4 rows per line
+           pcfx.stretch aspect                   4.655
+    4K     pcfx.stretch aspect_mult2             8
+           pcfx.stretch aspect_int               9
+           pcfx.stretch aspect                   9.31
+    Every preset, scanlines on and off, at each scale, with the
+    checks of sections 17 and 25 (cal/scalecheck.py).
+
+  RESULT
+    Flat-field difference within 0.1 of the calibration scale
+    for every preset (0.86 to 1.19; crt_beans 2.41 to 2.46).
+    Against the capture within 0.3. Vertical rise with
+    scanlines off 0.84 to 0.91 lines.
+    Line-to-line brightness on a white field (spread of the
+    means of each line-high band): 0 at every whole number of
+    rows per line; 1.1 to 1.5% at 4.655 and 0.4 to 0.6% at 9.31
+    with scanlines on (uneven scanline thickness).
+
+  MASK SIZE
+    Guest masksize and Easymode MASK_SIZE are in screen
+    pixels: at 4K the calibrated value of 1 draws stripes half
+    as wide as at 1080p (CGWG mask period 2 pixels; measured on
+    the white beside Toyota's head).
+    Change: unless the parameter is set by hand, the runner
+    sets it from the picture's width on screen, round(width /
+    1440), from 1 to 4: 1 below 2160 pixels wide, 2 at 4K.
+    The stripes keep one size on screen. drivers/shader_crt.inc
+    (CRT_Chain: mask_size_param, mask_size_set, Run).
+    At 4K (8 rows per line) with size 2: flat-field difference
+    within 0.03 of size 1 for every preset.
+    crt_beans sets its mask in triads per screen width
+    (DynamicMaskTriads 550) and needs nothing.
+
+  TESTED
+    Linux, Mesa llvmpipe: the scale checks above (59 runs);
+    in the emulator at 4K size (11.25 x 9.31) on the Toyota
+    state, mask period 4 pixels with crt_guest and 6 with
+    crt_easymode (size 2), 2 with masksize=1 set by hand, and 2
+    at 1080p size; white level identical with sizes 1 and 2.
+    Not tested: a real 4K display; speed at 4K on a given
+    graphics card.
 
 ================================================================
 SETTINGS REFERENCE

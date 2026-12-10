@@ -285,6 +285,16 @@ The values above assume scanline gaps taking away light. With the scanlines off,
 
 Checked on the final build with the stair-step test above, through the Scanlines switch on every preset, and on the menu's Colour page and All calibrated button (change log section 25).
 
+### 1080p and 4K (December 2026)
+
+The calibration was made with the picture 1440 pixels wide and 5 screen rows per PC-FX line. Full screen at 1080p gives 4 rows per line with Mednafen's default `pcfx.stretch aspect_mult2`, or 4.655 with `aspect` (filling the height); at 4K, 8 rows with `aspect_mult2`, 9 with `aspect_int` and 9.31 with `aspect`. Every preset, scanlines on and off, was measured again at each of those scales:
+
+- Flat-field difference: within 0.1 of the calibration scale for every preset (0.86 to 1.19; CRT Beans 2.41 to 2.46). Against the capture: within 0.3.
+- Vertical rise with scanlines off: 0.84 to 0.91 lines.
+- Line-to-line brightness on a white field: 0 at every whole number of rows per line; at 4.655 rows, 1.1 to 1.5% with scanlines on, and 0.4 to 0.6% at 9.31 rows, which shows as some scanlines thicker than others.
+
+No setting changes for 4K. The mask (Guest `masksize`, Easymode `MASK_SIZE`) is drawn in screen pixels, so at 4K the same setting makes stripes half as wide as at 1080p. It now follows the picture's width: 1 up to 2159 pixels wide, 2 from 2160 (4K), and so on, keeping the stripes the same size on screen; a value set by hand is kept. At 4K with size 2 the flat-field difference is unchanged (within 0.03). CRT Beans sets its mask in triads per screen width and needs nothing.
+
 Each preset also takes overrides from `pcfx.shader.<preset>.params`, for example `pcfx.shader.crt_easymode.params BRIGHT_BOOST=1.20,GAMMA_OUTPUT=1.80`. Names are the preset's own parameter names (listed in `shader_crt_data.inc`). A name the preset lacks, or a value that is not a number, is reported and skipped. An empty setting keeps the calibrated defaults.
 
 ### Requirements and fallback, CRT presets
