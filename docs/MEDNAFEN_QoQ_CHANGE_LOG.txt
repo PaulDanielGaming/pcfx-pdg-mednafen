@@ -1865,6 +1865,25 @@ PC-FX PDG Mednafen : change log
     Replays of the four games as section 25.
     Not tested: maximizing (no window manager here); Windows.
 
+  REVISED (Dec 10 2026, after testing on Windows)
+    Dragging one edge left black borders; the other side had
+    to be dragged to match. BlitScreen now sets the window's
+    other side to the picture's shape: it follows the side
+    changed most (relative to the last size), keeps within
+    the display's usable bounds less the window borders
+    (SDL_GetDisplayUsableBounds, SDL_GetWindowBordersSize),
+    and calls SDL_SetWindowSize. A maximized window is left as
+    it is, letterboxed. If the window manager keeps a size
+    other than the one asked for, that size is used as it is
+    (win_snap_from), so the two never fight. Minimum window
+    size 160 x 120 (was 320 x 240, narrower than the picture's
+    shape allows at 240 tall).
+    Tested, Xvfb 2560x1600, no shader and crt_guest: from
+    1152x928, height to 700 gives 869x700; width to 1400 gives
+    1400x1128; 900x1000 gives 900x725; 1400x1800 (taller than
+    the screen) gives 1986x1600. The picture fills the window
+    at 1.241 every time; full screen and back keeps 1986x1600.
+
 ----------------------------------------------------------------
 28. CALIBRATION CHECKED IN THE EMULATOR; SCANLINES-OFF
     BRIGHTNESS TRIMMED (Dec 10 2026)

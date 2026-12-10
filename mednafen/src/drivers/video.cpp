@@ -635,13 +635,15 @@ bool Video_ErrorPopup(bool warning, const char* title, const char* text)
 }
 
 //
-// Resizable window.  Once the player resizes or maximizes the window, the
-// picture is fitted inside it at its own shape (the xscale:yscale ratio),
-// centred with black borders.  Changing the window scale setting puts the
-// window back to that scale.
+// Resizable window.  When the player resizes the window, the other side is
+// set to keep the picture's shape (the xscale:yscale ratio; BlitScreen).  A
+// maximized window keeps its size, with the picture centred and black
+// borders.  Changing the window scale setting puts the window back to that
+// scale.
 //
 static bool win_user_sized = false;
 static int win_user_w = 0, win_user_h = 0;
+static int win_snap_from_w = 0, win_snap_from_h = 0;
 static double win_last_xscale = 0, win_last_yscale = 0;
 static std::string win_snp;
 
@@ -1504,7 +1506,7 @@ void Video_Init(void)
  }
 
  if(window)
-  SDL_SetWindowMinimumSize(window, 320, 240);
+  SDL_SetWindowMinimumSize(window, 160, 120);
 
  if(!window)
   throw MDFN_Error(0, _("SDL_CreateWindow() failed: %s\n"), SDL_GetError());
@@ -1822,6 +1824,71 @@ void BlitScreen(MDFN_Surface *msurface, const MDFN_Rect *DisplayRect, const int3
 
    if(ww > 0 && wh > 0 && (ww != screen_w || wh != screen_h))
    {
+    //
+    // Keep the window at the picture's shape: follow the side the player
+    // changed most and set the other to match, within the screen.  A
+    // maximized window keeps its size and the picture is centred in it.
+    // If the window manager doesn't take the new size, the size it keeps
+    // is used as it is (win_snap_from), so the two never fight.
+    //
+    if(!(wflags & SDL_WINDOW_MAXIMIZED) && !(ww == win_snap_from_w && wh == win_snap_from_h))
+    {
+     double bw = VideoGI->nominal_width * video_settings.xscale;
+     double bh = VideoGI->nominal_height * video_settings.yscale;
+
+     if(rotated == MDFN_ROTATE90 || rotated == MDFN_ROTATE270)
+      std::swap(bw, bh);
+
+     const double aspect = bw / bh;
+     int tw = ww, th = wh;
+
+     if(screen_w > 0 && screen_h > 0 && fabs((double)wh - screen_h) / screen_h > fabs((double)ww - screen_w) / screen_w)
+      tw = (int)floor(0.5 + wh * aspect);
+     else
+      th = (int)floor(0.5 + ww / aspect);
+
+     {
+      SDL_Rect ub;
+      const int di = SDL_GetWindowDisplayIndex(window);
+
+      if(di >= 0 && !SDL_GetDisplayUsableBounds(di, &ub))
+      {
+       int bt = 0, bl = 0, bb = 0, br = 0;
+
+       SDL_GetWindowBordersSize(window, &bt, &bl, &bb, &br);
+
+       const int mw = ub.w - bl - br;
+       const int mh = ub.h - bt - bb;
+
+       if(mw > 0 && tw > mw)
+       {
+        tw = mw;
+        th = (int)floor(0.5 + tw / aspect);
+       }
+
+       if(mh > 0 && th > mh)
+       {
+        th = mh;
+        tw = (int)floor(0.5 + th * aspect);
+       }
+      }
+     }
+
+     tw = std::max<int>(tw, 160);
+     th = std::max<int>(th, 120);
+
+     if(abs(tw - ww) > 1 || abs(th - wh) > 1)
+     {
+      win_snap_from_w = ww;
+      win_snap_from_h = wh;
+      SDL_SetWindowSize(window, tw, th);
+      ww = tw;
+      wh = th;
+     }
+     else
+      win_snap_from_w = win_snap_from_h = 0;
+    }
+
     win_user_sized = true;
     win_user_w = ww;
     win_user_h = wh;
