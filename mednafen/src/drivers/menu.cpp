@@ -49,7 +49,11 @@
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
 #define STBI_NO_STDIO
+// stb_image is built static for the snapshot loader alone, so most of its functions go unused.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
 #include "stb/stb_image.h"
+#pragma GCC diagnostic pop
 
 #ifdef WIN32
  #include <windows.h>
@@ -1397,6 +1401,18 @@ static void SettingRow(const MDFNCS& cs, const char* label = nullptr)
 	  if(EqualNoCase(e->string, cur.c_str()))
 	   sel = e;
 
+	 // A hidden alias (no description, such as a removed shader that now means "none") shows
+	 // as the listed choice with the same value.
+	 if(sel && !sel->description)
+	 {
+	  for(const MDFNSetting_EnumList* e = cs.desc.enum_list; e && e->string; e++)
+	   if(e->description && e->number == sel->number)
+	   {
+	    sel = e;
+	    break;
+	   }
+	 }
+
 	 // Choice descriptions are sentences; as list entries they read better without the full stop.
  auto NoStop = [](const char* t) { std::string r(t); if(r.size() > 1 && r.back() == '.' && r[r.size() - 2] != '.') r.pop_back(); return r; };
  std::string preview = sel ? (sel->description ? NoStop(sel->description) : std::string(sel->string)) : cur;
@@ -1573,6 +1589,8 @@ static_assert(sizeof(CRT_Desc) / sizeof(CRT_Desc[0]) == sizeof(CRT_PresetNames) 
 
 // A main control: a slider, or an on/off box that writes off_value when unticked and the
 // calibrated value (or on_value, when the calibrated value is itself "off") when ticked.
+// The box labelled "Scanlines" instead switches between the calibrated sets for scanlines on
+// and off (CRT_SetScanlines); its off_value and on_value are not used.
 // "param" may list several names separated by '|'; the first one the preset has is used.
 struct CRT_MainControl
 {
@@ -1616,6 +1634,39 @@ static const CRT_MainControl CRT_MainBeans[] =
  { "Composite video", "YIQ", true, 0.0, 1.0, "Tick for the colour blur of a composite connection, untick for RGB." },
 };
 
+// Calibrated values with the preset's scanlines off (change log section 25).  The preset's
+// scanline-free mode blends the lines with the softness of the console's own edges, measured
+// on the hardware capture (0.85 pixel, 10 to 90%), and brightness and gamma are fitted again
+// to the flat colours, as for scanlines on (section 17).  The first entry is the preset's
+// scanline switch.  A parameter not listed has one calibrated value for both.
+struct CRT_OffParam
+{
+ const char* name;
+ double value;
+};
+
+static const CRT_OffParam CRT_OffGuestNTSC[] = { { "no_scanlines", 1.27 }, { "brightboost", 0.812 }, { "brightboost1", 1.328 }, { "gamma_out", 2.106 } };
+static const CRT_OffParam CRT_OffGuest[] = { { "no_scanlines", 1.15 }, { "brightboost", 0.803 }, { "brightboost1", 1.409 }, { "gamma_out", 2.528 } };
+static const CRT_OffParam CRT_OffGuestHD[] = { { "no_scanlines", 1.32 }, { "brightboost", 0.85 }, { "brightboost1", 1.303 }, { "gamma_out", 1.894 } };
+static const CRT_OffParam CRT_OffEasymode[] = { { "SCANLINE_STRENGTH", 0.0 }, { "SHARPNESS_V", 0.0 }, { "BRIGHT_BOOST", 1.197 }, { "GAMMA_OUTPUT", 1.935 } };
+
+static void CRT_OffSetFor(unsigned which, const CRT_OffParam** p, size_t* n)
+{
+ const char* name = CRT_PresetNames[which];
+
+ *p = nullptr;
+ *n = 0;
+
+ if(!strcmp(name, "crt_guest_ntsc"))
+  *p = CRT_OffGuestNTSC, *n = sizeof(CRT_OffGuestNTSC) / sizeof(CRT_OffGuestNTSC[0]);
+ else if(!strcmp(name, "crt_guest"))
+  *p = CRT_OffGuest, *n = sizeof(CRT_OffGuest) / sizeof(CRT_OffGuest[0]);
+ else if(!strcmp(name, "crt_guest_hd"))
+  *p = CRT_OffGuestHD, *n = sizeof(CRT_OffGuestHD) / sizeof(CRT_OffGuestHD[0]);
+ else if(!strcmp(name, "crt_easymode"))
+  *p = CRT_OffEasymode, *n = sizeof(CRT_OffEasymode) / sizeof(CRT_OffEasymode[0]);
+}
+
 static char CRTFilter[64];
 
 static int CRT_FindParam(unsigned which, const char* names)
@@ -1640,6 +1691,47 @@ static int CRT_FindParam(unsigned which, const char* names)
  }
 
  return -1;
+}
+
+static double CRT_CurrentValue(unsigned which, unsigned pi, const std::map<std::string, std::string>& over)
+{
+ auto it = over.find(CRT_PresetParamName(which, pi));
+
+ return (it != over.end()) ? strtod(it->second.c_str(), nullptr) : CRT_PresetParamDefault(which, pi);
+}
+
+// The preset's scanlines are off: Guest's scanline-free mode is on (the shader switches to it
+// above 0.025), or Easymode's scanline strength is 0.
+static bool CRT_ScanlinesOff(unsigned which, const std::map<std::string, std::string>& over)
+{
+ int pi;
+
+ if((pi = CRT_FindParam(which, "no_scanlines")) >= 0)
+  return CRT_CurrentValue(which, pi, over) > 0.025;
+
+ if((pi = CRT_FindParam(which, "SCANLINE_STRENGTH")) >= 0)
+  return CRT_CurrentValue(which, pi, over) <= 0.0;
+
+ return false;
+}
+
+// A parameter's calibrated value with the preset's scanlines on or off.
+static double CRT_Calibrated(unsigned which, unsigned pi, bool scan_off)
+{
+ if(scan_off)
+ {
+  const CRT_OffParam* op;
+  size_t n;
+  const char* name = CRT_PresetParamName(which, pi);
+
+  CRT_OffSetFor(which, &op, &n);
+
+  for(size_t i = 0; i < n; i++)
+   if(!strcmp(op[i].name, name))
+    return op[i].value;
+ }
+
+ return CRT_PresetParamDefault(which, pi);
 }
 
 static int CRT_Decimals(double v)
@@ -1741,6 +1833,41 @@ static void CRT_Set(const MDFNCS& pcs, std::map<std::string, std::string>& over,
  CRT_Commit(pcs, over);
 }
 
+// Turns the preset's scanlines on or off and moves each parameter of the scanline-free
+// calibration to its calibrated value for the new state.  A parameter changed by hand keeps
+// its value; the scanline switch itself always changes.
+static void CRT_SetScanlines(const MDFNCS& pcs, std::map<std::string, std::string>& over, unsigned which, bool on)
+{
+ const CRT_OffParam* op;
+ size_t n;
+
+ CRT_OffSetFor(which, &op, &n);
+
+ for(size_t i = 0; i < n; i++)
+ {
+  const int pi = CRT_FindParam(which, op[i].name);
+
+  if(pi < 0)
+   continue;
+
+  const char* name = CRT_PresetParamName(which, pi);
+  const double defv = CRT_PresetParamDefault(which, pi);
+  const double v = CRT_CurrentValue(which, pi, over);
+  const double from = on ? op[i].value : defv;
+  const double to = on ? defv : op[i].value;
+
+  if(i != 0 && fabs(v - from) > 1e-6)
+   continue;
+
+  if(fabs(to - defv) < 1e-6)
+   over.erase(name);
+  else
+   over[name] = FormatDouble(to);
+ }
+
+ CRT_Commit(pcs, over);
+}
+
 static void CRT_Label(const char* text, bool changed)
 {
  ImGui::AlignTextToFramePadding();
@@ -1751,17 +1878,14 @@ static void CRT_Label(const char* text, bool changed)
   ImGui::TextUnformatted(text);
 }
 
-// The calibrated value, as a button that puts it back.
-static void CRT_CalibratedCell(const MDFNCS& pcs, std::map<std::string, std::string>& over, const char* name, double defv, bool changed)
+// The calibrated value (cal), as a button that puts it back.  defv is the preset's built-in value.
+static void CRT_CalibratedCell(const MDFNCS& pcs, std::map<std::string, std::string>& over, const char* name, double cal, double defv, bool changed)
 {
- const std::string t = FormatDouble(defv);
+ const std::string t = FormatDouble(cal);
 
  ImGui::BeginDisabled(!changed);
  if(ImGui::SmallButton(t.c_str()))
- {
-  over.erase(name);
-  CRT_Commit(pcs, over);
- }
+  CRT_Set(pcs, over, name, cal, defv);
  ImGui::EndDisabled();
  if(changed && ImGui::BeginItemTooltip())
  {
@@ -1806,6 +1930,8 @@ static void CRT_MainControls(const MDFNCS& pcs, std::map<std::string, std::strin
 
  CRT_MainControlsFor(which, &mc, &mc_count);
 
+ const bool scan_off = CRT_ScanlinesOff(which, over);
+
  if(!CRT_BeginTable("crtmain", "Main controls"))
   return;
 
@@ -1819,9 +1945,10 @@ static void CRT_MainControls(const MDFNCS& pcs, std::map<std::string, std::strin
 
   const char* name = CRT_PresetParamName(which, pi);
   const double defv = CRT_PresetParamDefault(which, pi);
-  auto it = over.find(name);
-  const bool changed = (it != over.end());
-  double v = changed ? strtod(it->second.c_str(), nullptr) : defv;
+  const double cal = CRT_Calibrated(which, pi, scan_off);
+  double v = CRT_CurrentValue(which, pi, over);
+  const bool changed = fabs(v - cal) > 1e-6;
+  const bool is_scanlines = c.toggle && !strcmp(c.label, "Scanlines");
 
   ImGui::PushID((int)i);
   ImGui::TableNextRow();
@@ -1837,26 +1964,33 @@ static void CRT_MainControls(const MDFNCS& pcs, std::map<std::string, std::strin
   }
 
   ImGui::TableSetColumnIndex(1);
-  if(c.toggle)
+  if(is_scanlines)
+  {
+   bool on = !scan_off;
+
+   if(ImGui::Checkbox(on ? "On###t" : "Off###t", &on))
+    CRT_SetScanlines(pcs, over, which, on);
+  }
+  else if(c.toggle)
   {
    bool on = fabs(v - c.off_value) > 1e-6;
 
    if(ImGui::Checkbox(on ? "On###t" : "Off###t", &on))
    {
-    const double on_v = (fabs(defv - c.off_value) > 1e-6) ? defv : c.on_value;
+    const double on_v = (fabs(cal - c.off_value) > 1e-6) ? cal : c.on_value;
 
     CRT_Set(pcs, over, name, on ? on_v : c.off_value, defv);
    }
   }
   else
   {
-   if(CRT_ValueEdit(&v, CRT_Desc[which].info[pi], defv))
+   if(CRT_ValueEdit(&v, CRT_Desc[which].info[pi], cal))
     CRT_Set(pcs, over, name, v, defv);
   }
 
   ImGui::TableSetColumnIndex(2);
   if(!c.toggle)
-   CRT_CalibratedCell(pcs, over, name, defv, changed);
+   CRT_CalibratedCell(pcs, over, name, cal, defv, changed);
   ImGui::PopID();
  }
 
@@ -1871,6 +2005,8 @@ static void CRT_AllParameters(const MDFNCS& pcs, std::map<std::string, std::stri
  ImGui::InputTextWithHint("##crtfilter", "Find a parameter", CRTFilter, sizeof(CRTFilter));
  ImGui::SameLine();
  ImGui::TextDisabled("Point at a name for more about it.");
+
+ const bool scan_off = CRT_ScanlinesOff(which, over);
 
  if(!CRT_BeginTable("crtparams", "Parameter", ImGui::GetFontSize() * 20))
   return;
@@ -1918,9 +2054,9 @@ static void CRT_AllParameters(const MDFNCS& pcs, std::map<std::string, std::stri
   }
 
   const double defv = CRT_PresetParamDefault(which, i);
-  auto it = over.find(name);
-  const bool changed = (it != over.end());
-  double v = changed ? strtod(it->second.c_str(), nullptr) : defv;
+  const double cal = CRT_Calibrated(which, i, scan_off);
+  double v = CRT_CurrentValue(which, i, over);
+  const bool changed = fabs(v - cal) > 1e-6;
 
   CRT_Label(pi.desc[0] ? pi.desc : name, changed);
   if(ImGui::BeginItemTooltip())
@@ -1934,11 +2070,11 @@ static void CRT_AllParameters(const MDFNCS& pcs, std::map<std::string, std::stri
   }
 
   ImGui::TableSetColumnIndex(1);
-  if(CRT_ValueEdit(&v, pi, defv))
+  if(CRT_ValueEdit(&v, pi, cal))
    CRT_Set(pcs, over, name, v, defv);
 
   ImGui::TableSetColumnIndex(2);
-  CRT_CalibratedCell(pcs, over, name, defv, changed);
+  CRT_CalibratedCell(pcs, over, name, cal, defv, changed);
   ImGui::PopID();
  }
 
@@ -1969,17 +2105,28 @@ static void CRTOptions(const std::string& sys, unsigned which)
   }
  }
 
- Note("Everything starts at the build's calibrated values.  A changed value shows in blue; click its calibrated value on the right to put it back.  The picture behind the menu updates after each change.");
+ Note("Everything starts at the build's calibrated values, with one set for scanlines on and one for scanlines off.  A changed value shows in blue; click its calibrated value on the right to put it back.  The picture behind the menu updates after each change.");
 
- ImGui::BeginDisabled(over.empty());
+ const bool scan_off = CRT_ScanlinesOff(which, over);
+ unsigned changed = 0;
+
+ for(unsigned i = 0; i < CRT_PresetParamCount(which); i++)
+  if(CRT_Desc[which].info[i].kind == 0 && fabs(CRT_CurrentValue(which, i, over) - CRT_Calibrated(which, i, scan_off)) > 1e-6)
+   changed++;
+
+ ImGui::BeginDisabled(!changed);
  if(ImGui::Button("All calibrated"))
  {
   over.clear();
-  CRT_Commit(*pcs, over);
+
+  if(scan_off)
+   CRT_SetScanlines(*pcs, over, which, false);
+  else
+   CRT_Commit(*pcs, over);
  }
  ImGui::EndDisabled();
  ImGui::SameLine();
- ImGui::TextDisabled("%zu of %u parameters changed", over.size(), CRT_PresetParamCount(which));
+ ImGui::TextDisabled("%u of %u parameters changed from the calibrated values for scanlines %s", changed, CRT_PresetParamCount(which), scan_off ? "off" : "on");
 
  CRT_MainControls(*pcs, over, which);
 
@@ -2066,20 +2213,50 @@ static ScanlineState GetScanlineState(const std::string& sys)
 
   st.kind = SL_CRT;
 
-  const int pi = CRT_FindParam(i, st.ctl->param);
+  const MDFNCS* pcs = FindSetting((sys + ".shader." + CRT_PresetNames[i] + ".params").c_str());
+  const std::map<std::string, std::string> over = pcs ? ParseParams(CurValue(*pcs)) : std::map<std::string, std::string>();
 
-  if(pi >= 0)
-  {
-   const MDFNCS* pcs = FindSetting((sys + ".shader." + CRT_PresetNames[i] + ".params").c_str());
-   std::map<std::string, std::string> over = pcs ? ParseParams(CurValue(*pcs)) : std::map<std::string, std::string>();
-   auto it = over.find(CRT_PresetParamName(i, pi));
-   const double v = (it != over.end()) ? strtod(it->second.c_str(), nullptr) : CRT_PresetParamDefault(i, pi);
-
-   st.shader_on = fabs(v - st.ctl->off_value) > 1e-6;
-  }
+  st.shader_on = !CRT_ScanlinesOff(i, over);
  }
 
  return st;
+}
+
+// pcfx.gamma calibrated for Mednafen's own scanlines at 0, 5, 10 ... 100% (change log section
+// 25).  The scanlines darken the lower half of each line; this gamma brings the mean of each flat
+// colour closest to the calibrated colours, as far as a midtone gamma can (white stays darker).
+static const double PCFX_ScanGamma[21] =
+{
+ 0.96, 0.977, 0.994, 1.011, 1.029, 1.046, 1.064, 1.081, 1.098, 1.115, 1.131,
+ 1.147, 1.161, 1.175, 1.187, 1.199, 1.208, 1.215, 1.222, 1.229, 1.237
+};
+
+// The calibrated pcfx.gamma with Mednafen's scanlines at the strength given (0 for none).
+static double PCFX_CalibratedGamma(double level)
+{
+ const double l = std::min<double>(100, fabs(level)) / 5;
+ const int i = std::min<int>(19, (int)l);
+ const double g = PCFX_ScanGamma[i] + (PCFX_ScanGamma[i + 1] - PCFX_ScanGamma[i]) * (l - i);
+
+ return std::round(g * 1000) / 1000;
+}
+
+// Mednafen's scanlines on the PC-FX with no CRT preset: moves pcfx.gamma from its calibrated
+// value for the old strength to the one for the new strength, unless it was changed by hand.
+static void PCFX_ScanGammaFollow(double old_level, double new_level)
+{
+ const MDFNCS* g = FindSetting("pcfx.gamma");
+
+ if(!g)
+  return;
+
+ if(fabs(strtod(CurValue(*g).c_str(), nullptr) - PCFX_CalibratedGamma(old_level)) > 0.0006)
+  return;
+
+ if(new_level == 0)
+  QueueDefault("pcfx.gamma");
+ else
+  SetValue(*g, FormatDouble(PCFX_CalibratedGamma(new_level)));
 }
 
 static void SetScanlines(const std::string& sys, bool on)
@@ -2094,6 +2271,9 @@ static void SetScanlines(const std::string& sys, bool on)
   if(sl && level && st.mednafen != 0 && st.kind == SL_NONE)
    SetValue(*level, FormatDouble(fabs(st.mednafen)));
 
+  if(sys == "pcfx" && st.kind == SL_NONE && st.mednafen != 0)
+   PCFX_ScanGammaFollow(st.mednafen, 0);
+
   if(sl && st.mednafen != 0)
    SetValue(*sl, "0");
  }
@@ -2105,20 +2285,22 @@ static void SetScanlines(const std::string& sys, bool on)
  }
  else if(st.kind == SL_CRT)
  {
-  const int pi = CRT_FindParam(st.crt, st.ctl->param);
-  const MDFNCS* pcs = FindSetting((sys + ".shader." + CRT_PresetNames[st.crt] + ".params").c_str());
-
-  if(pi >= 0 && pcs)
+  if(const MDFNCS* pcs = FindSetting((sys + ".shader." + CRT_PresetNames[st.crt] + ".params").c_str()))
   {
    std::map<std::string, std::string> over = ParseParams(CurValue(*pcs));
-   const double defv = CRT_PresetParamDefault(st.crt, pi);
-   const double on_v = (fabs(defv - st.ctl->off_value) > 1e-6) ? defv : st.ctl->on_value;
 
-   CRT_Set(*pcs, over, CRT_PresetParamName(st.crt, pi), on ? on_v : st.ctl->off_value, defv);
+   CRT_SetScanlines(*pcs, over, st.crt, on);
   }
  }
  else if(st.kind == SL_NONE && on && sl)
-  SetValue(*sl, level ? CurValue(*level) : "30");
+ {
+  const std::string lv = level ? CurValue(*level) : "30";
+
+  SetValue(*sl, lv);
+
+  if(sys == "pcfx")
+   PCFX_ScanGammaFollow(st.mednafen, strtod(lv.c_str(), nullptr));
+ }
 }
 
 // The switch, for the top bar and the Picture page.  Call with MenuLock held.
@@ -2292,13 +2474,45 @@ static void PagePicture(const std::string& sys)
 //
 static void PageColour(void)
 {
- Note("How the PC-FX's YUV colours become RGB.  Both defaults are fitted to a capture of real hardware.  Tick \"Game keeps running\" at the top to watch the picture change.");
+ Note("How the PC-FX's YUV colours become RGB.  Both defaults are fitted to a capture of real hardware, for the picture without Mednafen's own scanlines.  Tick \"Game keeps running\" at the top to watch the picture change.");
 
  if(BeginSettingsTable("colour"))
  {
   SettingByName("pcfx.chroma_gain", "Chroma gain");
   SettingByName("pcfx.gamma", "Midtone gamma");
   ImGui::EndTable();
+ }
+
+ const MDFNCS* cg = FindSetting("pcfx.chroma_gain");
+ const MDFNCS* g = FindSetting("pcfx.gamma");
+
+ if(!cg || !g)
+  return;
+
+ // Mednafen's own scanlines with no CRT preset change the calibrated gamma (change log section 25).
+ const ScanlineState st = GetScanlineState("pcfx");
+ const double sl = (st.kind == SL_NONE) ? st.mednafen : 0;
+ const std::string cg_cal = cg->desc.default_value ? cg->desc.default_value : "";
+ const std::string g_cal = (sl != 0) ? FormatDouble(PCFX_CalibratedGamma(sl)) : (g->desc.default_value ? g->desc.default_value : "");
+ const bool at_cal = fabs(strtod(CurValue(*cg).c_str(), nullptr) - strtod(cg_cal.c_str(), nullptr)) < 0.0006 && fabs(strtod(CurValue(*g).c_str(), nullptr) - strtod(g_cal.c_str(), nullptr)) < 0.0006;
+
+ ImGui::Spacing();
+ if(sl != 0)
+  ImGui::TextWrapped("Calibrated to the hardware capture: chroma gain %s, midtone gamma %s with Mednafen's scanlines at %s%% (%s without them).", cg_cal.c_str(), g_cal.c_str(), FormatDouble(fabs(sl)).c_str(), g->desc.default_value);
+ else
+  ImGui::TextWrapped("Calibrated to the hardware capture: chroma gain %s, midtone gamma %s.", cg_cal.c_str(), g_cal.c_str());
+
+ ImGui::BeginDisabled(at_cal);
+ if(ImGui::Button("Calibrated colour"))
+ {
+  SetValue(*cg, cg_cal);
+  SetValue(*g, g_cal);
+ }
+ ImGui::EndDisabled();
+ if(!at_cal)
+ {
+  ImGui::SameLine();
+  ImGui::TextDisabled("Puts both back to the calibrated values.");
  }
 }
 

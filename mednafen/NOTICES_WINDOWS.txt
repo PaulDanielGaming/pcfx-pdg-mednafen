@@ -22,12 +22,6 @@ PC Engine CD seek table (seektime_pce.h)
   (c) 2022 Dave Shadoff. Part of Mednafen, GPL version 2.
   Text: COPYING
 
-RAVU shader (ravu-r2-rgb, from bjin's mpv-prescalers)
-  GNU Lesser General Public License, version 3 or later.
-  Text: licenses\LICENSE_RAVU_LGPL-3.0.txt and
-        licenses\LICENSE_GPL-3.0.txt (the GPL version 3 terms the
-        LGPL version 3 incorporates)
-
 CRT shader presets (from libretro slang-shaders)
   crt-guest-advanced, crt-guest-advanced-ntsc, crt-guest-advanced-hd
     (c) guest(r). GPL version 2 or later. Text: COPYING

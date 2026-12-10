@@ -1,7 +1,7 @@
 ================================================================
 PC-FX PDG Mednafen : change log
                    : Paul Daniel
-                   : last updated 2026-12-08
+                   : last updated 2026-12-09
 ================================================================
 
   Five improvements, across four files and the OpenGL driver,
@@ -16,8 +16,8 @@ PC-FX PDG Mednafen : change log
       2. CD seek latency between clips  scsicd.cpp + pcfx.cpp
       3. grey block fix                 rainbow.cpp
       4. colour approximation fix       king.cpp
-      5. display shaders: RAVU and      drivers/shader.cpp,
-         five CRT presets               opengl.cpp, video.cpp
+      5. display: smoothing and five    drivers/shader.cpp,
+         CRT presets                    opengl.cpp, video.cpp
                                         (replace the NTSC
                                         simulation, Dec 2026)
       6. hardware timing calibration    scsicd.cpp, v810/,
@@ -55,8 +55,9 @@ PC-FX PDG Mednafen : change log
   Shadoff. Section 8 has the details. Section 9 covers item 7,
   section 10 item 8, section 11 item 9 and section 12 item 10.
   Section 18 covers item 11, section 19 item 12.
-  Sections 15 to 17 cover item 5; section 15 also covers
-  the colour recalibration.
+  Sections 15 to 17 and 25 cover item 5; section 15 also
+  covers the colour recalibration. RAVU (section 15) was
+  removed on Dec 9 2026 (section 25).
 
 ================================================================
 1. rainbow.cpp — CONFETTI REPAIR                    (frozen v20)
@@ -929,6 +930,9 @@ PC-FX PDG Mednafen : change log
     (Dec 6 2026)
 ----------------------------------------------------------------
 
+  REMOVED (Dec 9 2026)
+    RAVU is no longer in the build (section 25).
+
   DEFAULT CHANGED (Dec 7 2026)
     pcfx.shader defaults to none. RAVU is selected with
     pcfx.shader ravu. The Dec 6 commit made ravu the PC-FX
@@ -1570,6 +1574,184 @@ PC-FX PDG Mednafen : change log
       Start began the game above.
 
 ================================================================
+25. SCANLINES OFF CALIBRATED; STAIR-STEP TEST; RAVU REMOVED
+    (Dec 9 2026)
+----------------------------------------------------------------
+
+  PROBLEM
+    With the Scanlines switch off (section 19), every preset
+    came out too bright and washed out, and on Easymode Toyota's
+    hair on Wrestler Select showed stair steps.
+      Guest presets: no_scanlines 1, the shader's scanline-free
+      mode (blend between lines 0.74 to 0.79 line), at the
+      brightness and gamma calibrated for scanlines on
+      (section 17), which assume scanline gaps taking away
+      light.
+      Easymode: SCANLINE_STRENGTH 0 with SHARPNESS_V at its
+      author default of 1 repeats each line with no blend
+      (10-90% rise 0.43 line), at the scanlines-on brightness.
+    Mednafen's own scanlines (no shader, SABR, Scale2x or an
+    interpolation shader) darken the lower half of every line
+    with no compensation.
+    The shaders themselves render as before: the Toyota select
+    state on f94ade5, 31e06ea, a905a60 and f588504 gives the
+    same pictures apart from animated parts.
+
+  METHOD
+    Smoothing: a horizontal edge (grey 40 above, 200 below)
+    rendered at 5.625 x 5; vertical 10-90% rise of the
+    linear-light profile in PC-FX lines. Target 0.85, the
+    console's own edge rise measured horizontally on the BIOS
+    menu in the capture (section 17), taking the beam as round.
+    Fitted by bisection: Guest no_scanlines, Easymode
+    SHARPNESS_V. Ripple (spread of the row means on a flat
+    field) 0 in every case, so no line structure is left.
+    Brightness and gamma: as section 17, on the
+    scanline-free picture, by Nelder-Mead on the flat colours.
+    Mednafen's scanlines: modelled from opengl.cpp (the lower
+    half of each line multiplied by 1 - strength in the
+    framebuffer's encoded values); pcfx.gamma fitted to the
+    flat colours for each strength from 0 to 100% in steps of
+    5. A midtone gamma cannot restore white; it brings the
+    rest closest.
+
+  CALIBRATED VALUES, SCANLINES OFF
+    crt_guest_ntsc  no_scanlines 1.27, brightboost 0.812,
+                    brightboost1 1.328, gamma_out 2.106
+    crt_guest       no_scanlines 1.15, brightboost 0.803,
+                    brightboost1 1.409, gamma_out 2.528
+    crt_guest_hd    no_scanlines 1.32, brightboost 0.85,
+                    brightboost1 1.303, gamma_out 1.894
+    crt_easymode    SCANLINE_STRENGTH 0, SHARPNESS_V 0,
+                    BRIGHT_BOOST 1.197, GAMMA_OUTPUT 1.935
+                    (SHARPNESS_V 0 is Easymode's softest
+                    blend, 0.79 line)
+    crt_beans       draws scanlines with every setting; one set
+    Mednafen's own scanlines, pcfx.gamma: 0.994 at 10%, 1.064
+    at 30% (the switch's default strength), 1.131 at 50%,
+    1.237 at 100%; 0.96 without.
+
+  RESULT          flat field (dE)    vs capture (dE)   vertical
+                  on   off   off     on   off   off    rise off
+                       was   now          was   now    (lines)
+    crt_guest_ntsc 1.05 4.76  0.99    7.8  15.9  8.1    0.85
+    crt_guest      1.03 5.41  0.92    7.2  14.8  8.1    0.85
+    crt_guest_hd   0.97 4.27  0.86    7.5  14.2  8.2    0.84
+    crt_easymode   0.95 4.60  1.17    7.7  10.0  7.3    0.79
+    Vertical rise before: 0.75, 0.79, 0.74 and 0.43 lines.
+    Mid-grey (128) shown before: 142 to 149; now 127 to 134.
+    "was" is the switch before this change (no_scanlines 1, or
+    Easymode SCANLINE_STRENGTH 0, at the scanlines-on values).
+    Mednafen's scanlines at 30%: flat-field difference 6.06 at
+    gamma 0.96, 4.33 at 1.064; white shows as 221.
+
+  STAIR-STEP TEST
+    Toyota's headshot on Wrestler Select at 5x, saved state.
+    On each screen row the outer edge of her hair, left and
+    right, is located halfway between background and hair in
+    linear light. The distance from a smooth curve (cubic,
+    31-row window) is averaged by the row's place within its
+    PC-FX line (five screen rows); the stair score is the
+    spread of the five means in screen pixels, the part that
+    repeats every line. Staircase about 1.8; pass 0.5 or less.
+                                        left   right
+      none, smoothing off (stock)       1.72   1.84   fails
+      none, smoothing on                0.14   0.04
+      SABR v3.0                         0.13   0.18
+      Goat, scanlines on / off          0.48   0.27
+                                        0.47   0.34
+      Guest NTSC, scanlines off         0.25   0.18
+      Guest, scanlines off              0.34   0.20
+      Guest HD, scanlines off           0.18   0.21
+      Easymode, scanlines off           0.20   0.16
+        (before this change             0.95   0.93)
+      Auto Interpolation, Linear X      1.66   1.87   fail
+      Sharper Auto, Sharper Linear X    1.69   1.88   fail
+      Scale2x                           1.72   1.84   fails
+      Sharper bilinear                  0.97   1.04   fails
+      Sharper Linear Y                  1.05   1.12   fails
+      Linear Y only (removed)           0.40   0.30
+      RAVU r2 (removed)                 0.05   0.03
+    With scanlines on, each line is its own beam and the score
+    measures the scanline pattern (1.3 to 1.8 for the CRT
+    presets); the test applies to pictures without scanlines.
+    The failing shaders stay in the list. At 5x the auto
+    interpolation shaders interpolate nothing (whole-number
+    scale) and Scale2x leaves a photograph as it is.
+
+  OTHER CHANGES
+    pcfx.videoip defaults to 1 (bilinear smoothing with no
+    shader); stock Mednafen has defaulted every system to 0
+    since 2022 (1b1ec6d). drivers/video.cpp.
+    RAVU removed: shader_ravu.inc, tools/genravu.py, its passes
+    and state in shader.cpp and shader.h, its hook in
+    opengl.cpp, LICENSE_RAVU_LGPL-3.0.txt, LICENSE_GPL-3.0.txt
+    and its entry in NOTICES_WINDOWS.txt.
+    "Linear interpolation on Y axis only" (ipynotx) removed from
+    the shader list.
+    "ravu" and "ipynotx" stay as hidden names that mean none, so
+    a saved cfg still loads; the menu shows them as None.
+    Shift+F4: letting go of Shift before F4 opened the menu
+    (F4 alone was then held, a new F4 press to Mednafen). The
+    end of a Shift+F4 press no longer counts as F4.
+    drivers/input.cpp, CK_UpdateState.
+    stb_image's unused-function warnings silenced around its
+    include (drivers/menu.cpp).
+
+  MENU
+    Each CRT preset has two calibrated sets. The Scanlines
+    switch, Shift+F4 and the preset's own Scanlines box move
+    the parameters of the set between their two calibrated
+    values; a parameter changed by hand keeps its value. The
+    Calibrated column, the blue marking, "All calibrated" and
+    the count of changed parameters follow the current state.
+    With no CRT preset, the switch moves pcfx.gamma between its
+    calibrated values for Mednafen's scanlines on and off,
+    unless it was changed by hand.
+    Colour page: the calibrated chroma gain and gamma for the
+    current scanlines, and a button that puts both back.
+    Shader names as their authors give them: CRT Guest
+    Advanced NTSC, CRT Guest Advanced, CRT Guest Advanced HD,
+    CRT Easymode, CRT Beans RGB, Goat (Mednafen's own; the list
+    showed its description). Mednafen's "Sharper version of
+    ipxnoty / ipynotx" are now "Sharper linear interpolation on
+    X / Y axis only".
+
+  TESTED
+    Linux (Xvfb, Mesa llvmpipe), final build:
+      the shaders render as before: the Toyota select state on
+      f94ade5, 31e06ea, a905a60 and f588504 gives the same
+      pictures apart from animated parts;
+      every shader in the list on that state, and each CRT
+      preset and Goat through Shift+F4 both ways, scored as
+      above; Shift+F4 writes the sets listed above and puts
+      them back;
+      a hand-changed parameter inside the set (brightboost
+      1.5) and outside it (pre_bb 1.2) kept both ways;
+      All calibrated and the changed count with scanlines off
+      (Easymode with mask 0.5: 4 of 17 changed; afterwards
+      exactly the off set);
+      Colour page with Mednafen's scanlines at 30% and gamma
+      1.2: calibrated 0.93 and 1.064 shown, Calibrated colour
+      set them; Mednafen's scanlines on and off, gamma 1.064
+      and back;
+      Shift let go before F4 with no shader: menu stays shut,
+      scanlines on; F4 alone opens the menu;
+      a cfg with pcfx.shader ravu, and one with ipynotx: picture
+      identical to none, the menu shows None;
+      the shader list in the menu.
+    Replays of the input movies with crt_easymode: Queen of
+    Queens Disc A, Far East of Eden and Battle Heat log the
+    same checks as before (Battle Heat's information-only
+    LARGE STRIP count varies run to run with the replay's start
+    frame on either build). Zenki FX: the first run
+    missed the replay's start key (a known fault of the test
+    script) and stopped early; run again beside the previous
+    build, both log the same 20 checks.
+    Windows build compiles, warnings as before; not run on
+    Windows.
+
+================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------
   All live in mednafen.cfg, no rebuild needed, and all are in
@@ -1649,15 +1831,21 @@ SETTINGS REFERENCE
   pcfx.gamma             0.5-2.0    midtone depth, 1.0 = off,
                                     default 0.96 (fitted to the
                                     hardware capture)
-  pcfx.shader            none       default; ravu (section 15),
-                                    crt_guest_ntsc, crt_guest,
-                                    crt_guest_hd, crt_easymode,
-                                    crt_beans (section 16) or
-                                    another Mednafen shader
+  pcfx.shader            none       default; crt_guest_ntsc,
+                                    crt_guest, crt_guest_hd,
+                                    crt_easymode, crt_beans
+                                    (section 16) or another
+                                    Mednafen shader; ravu and
+                                    ipynotx count as none
+                                    (section 25)
+  pcfx.videoip           1          bilinear smoothing with no
+                                    shader, default 1 (section 25;
+                                    stock 0)
   pcfx.shader.crt_*.params   ""    overrides for that CRT preset,
                                     "name=value" pairs; empty keeps
                                     the calibrated defaults
-                                    (section 17)
+                                    (section 17); a second set for
+                                    scanlines off (section 25)
 
   A cfg from a build before December 2026 holds chroma_gain
   0.96, gamma 0.97 and pcfx.ntsc lines. Set or delete the

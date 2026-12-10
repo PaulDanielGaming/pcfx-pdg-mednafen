@@ -1372,11 +1372,23 @@ static void CK_ClearTriggers(void)
 
 static void CK_UpdateState(bool skipckd_tc)
 {
+ // Shift+F4 (toggle_scanlines) contains F4 (toggle_menu).  Letting go of Shift before F4
+ // leaves F4 alone held; that is the end of the Shift+F4 press, not a new F4 press, so the
+ // menu does not open.  Compared against the state before this update.
+ const bool scanlines_was_active = CKeysActive[CK_TOGGLE_SCANLINES];
+
  for(CommandKey i = _CK_FIRST; i < _CK_COUNT; i = (CommandKey)((unsigned)i + 1))
  {
   const bool prev_state = CKeysActive[i];
   const bool cur_state = DTestButtonCombo(CKeysConfig[i], (CKeys[i].BypassKeyZeroing && (!EmuKeyboardKeysGrabbed || i == CK_TOGGLE_GRAB)), CKeys[i].TextInputExit);
   unsigned tmp_ckdelay = ckdelay;
+
+  if(i == CK_TOGGLE_MENU && cur_state && !prev_state && scanlines_was_active)
+  {
+   CKeysActive[i] = true;
+   CKeysPressTime[i] = 0xFFFFFFFF;
+   continue;
+  }
 
   if(CKeys[i].SkipCKDelay || skipckd_tc)
    tmp_ckdelay = 0;

@@ -270,19 +270,22 @@ static const MDFNSetting_EnumList Shader_List[] =
     { "sabr",		SHADER_SABR,		"SABR v3.0", gettext_noop("GPU-intensive.") },
     { "ipsharper", 	SHADER_IPSHARPER,  	gettext_noop("Sharper bilinear interpolation.") },
     { "ipxnoty", 	SHADER_IPXNOTY,    	gettext_noop("Linear interpolation on X axis only.") },
-    { "ipynotx", 	SHADER_IPYNOTX,    	gettext_noop("Linear interpolation on Y axis only.") },
-    { "ipxnotysharper", SHADER_IPXNOTYSHARPER, 	gettext_noop("Sharper version of \"ipxnoty\".") },
-    { "ipynotxsharper", SHADER_IPYNOTXSHARPER, 	gettext_noop("Sharper version of \"ipynotx\".") },
+    // "ipynotx" (linear interpolation on the Y axis only) was removed in December 2026; a saved
+    // setting falls back to none.
+    { "ipynotx", 	SHADER_NONE },
+    { "ipxnotysharper", SHADER_IPXNOTYSHARPER, 	gettext_noop("Sharper linear interpolation on X axis only.") },
+    { "ipynotxsharper", SHADER_IPYNOTXSHARPER, 	gettext_noop("Sharper linear interpolation on Y axis only.") },
 
-    { "goat", 		SHADER_GOAT, 		gettext_noop("Simple approximation of a color TV CRT look."), gettext_noop("Intended for fullscreen modes with a vertical resolution of around 1000 to 1500 pixels.  Doesn't simulate halation and electron beam energy distribution nuances.") },
+    { "goat", 		SHADER_GOAT, 		gettext_noop("Goat"), gettext_noop("Mednafen's own shader: a simple approximation of a color TV CRT look.  Intended for fullscreen modes with a vertical resolution of around 1000 to 1500 pixels.  Doesn't simulate halation and electron beam energy distribution nuances.") },
 
-    { "ravu",		SHADER_RAVU,		gettext_noop("RAVU r2 edge-directed 2x upscale, then bicubic to the window."), gettext_noop("Smooths stair steps on diagonal and curved edges in video and still pictures without blurring them.  Needs framebuffer object support (OpenGL 3.0, GL_ARB_framebuffer_object or GL_EXT_framebuffer_object).  RAVU by bjin (mpv-prescalers), LGPL 3.0 or later.") },
+    // "ravu" was removed in December 2026; a saved setting falls back to none.
+    { "ravu",		SHADER_NONE },
 
-    { "crt_guest_ntsc",	SHADER_CRT_GUEST_NTSC,	gettext_noop("CRT Guest Advanced NTSC, set up as S-Video."), gettext_noop("CRT scanlines, mask and glow with NTSC luma/chroma filtering; composite artifacting and fringing are off, as on an S-Video connection.  19 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
-    { "crt_guest",	SHADER_CRT_GUEST,	gettext_noop("CRT Guest Advanced."), gettext_noop("CRT scanlines, mask and glow on an RGB signal.  12 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
-    { "crt_guest_hd",	SHADER_CRT_GUEST_HD,	gettext_noop("CRT Guest Advanced HD."), gettext_noop("The Guest Advanced variant tuned for higher-resolution sources.  12 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
-    { "crt_easymode",	SHADER_CRT_EASYMODE,	gettext_noop("CRT Easymode."), gettext_noop("Flat CRT look with scanlines and a light mask in a single pass; the lightest of the CRT shaders.  Needs OpenGL 3.0.  By EasyMode, GPL.") },
-    { "crt_beans",	SHADER_CRT_BEANS,	gettext_noop("CRT Beans (RGB)."), gettext_noop("Beam-profile CRT simulation with a visible mask; softer and darker than the others.  12 passes.  Needs OpenGL 3.0.  By Andrew Duffey, MIT licence.") },
+    { "crt_guest_ntsc",	SHADER_CRT_GUEST_NTSC,	gettext_noop("CRT Guest Advanced NTSC"), gettext_noop("Set up as S-Video.  CRT scanlines, mask and glow with NTSC luma/chroma filtering; composite artifacting and fringing are off, as on an S-Video connection.  19 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
+    { "crt_guest",	SHADER_CRT_GUEST,	gettext_noop("CRT Guest Advanced"), gettext_noop("CRT scanlines, mask and glow on an RGB signal.  12 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
+    { "crt_guest_hd",	SHADER_CRT_GUEST_HD,	gettext_noop("CRT Guest Advanced HD"), gettext_noop("The HD version of Guest Advanced, with its own vertical filter and blur.  12 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
+    { "crt_easymode",	SHADER_CRT_EASYMODE,	gettext_noop("CRT Easymode"), gettext_noop("Flat CRT look with scanlines and a light mask in a single pass; the lightest of the CRT shaders.  Needs OpenGL 3.0.  By EasyMode, GPL.") },
+    { "crt_beans",	SHADER_CRT_BEANS,	gettext_noop("CRT Beans RGB"), gettext_noop("Beam-profile CRT simulation with a visible mask; softer and darker than the others.  12 passes.  Needs OpenGL 3.0.  By Andrew Duffey, MIT licence.") },
 
     { NULL, 0 },
 };
@@ -359,6 +362,11 @@ void Video_MakeSettings(void)
     default_videoip = "0";
 
    sysname = (const char *)MDFNSystems[i]->shortname;
+
+   // PC-FX: bilinear smoothing on, so the picture with no shader shows no stair steps on
+   // diagonal edges (change log section 25).
+   if(!strcmp(sysname, "pcfx"))
+    default_videoip = "1";
   }
 
   default_scale = ceil(1152 / nominal_width);

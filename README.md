@@ -6,11 +6,11 @@ Two of them are correctness bugs in Mednafen's PC-FX core that had gone unfound 
 
 > **Scope and testing.** This fork was made while producing one translation patch, and **it has only been tested on *AJW Queen of Queens*.** That is a real limitation and worth stating plainly.
 >
-> The fixes themselves are not game-specific, with one exception. The grey block fix and the colour matrix correction are bugs in Mednafen's RAINBOW and KING code — they affect any PC-FX title using FMV or YUV graphics. The seek latency and the drive timing are general CD behaviour, fitted on this game's discs. The RAVU upscale and the CRT presets (section 3) are display options. **Only the confetti repair is shaped around this game**, because it is triggered by encoding defects in these particular video streams.
+> The fixes themselves are not game-specific, with one exception. The grey block fix and the colour matrix correction are bugs in Mednafen's RAINBOW and KING code — they affect any PC-FX title using FMV or YUV graphics. The seek latency and the drive timing are general CD behaviour, fitted on this game's discs. The picture smoothing and the CRT presets (section 3) are display options. **Only the confetti repair is shaped around this game**, because it is triggered by encoding defects in these particular video streams.
 >
 > The changes in this build are the closest approximation of the PC-FX that the available test hardware allows. All measurements come from one console, a PC-FX Model B with a new replacement laser, captured over S-Video through a RetroTINK 2X at 60 frames a second. Each change is tied to a capture or a diagnostic-disc measurement and is documented with its cause and source. The testing is not exhaustive. The build improves on stock Mednafen in the areas measured, and other behaviour of the hardware remains untested. Areas with no surviving Hudson documentation, the HuC6271 above all, rest on retail-disc behaviour and captures. Results on other consoles, drives and capture chains may differ.
 >
-> If you run other PC-FX titles with this build, reports are welcome. For comparison, `pcfx.shader none`, `pcfx.chroma_gain 1.0` and `pcfx.gamma 1.0` turn off the display options and leave the unscaled picture in plain BT.601 colour (stock Mednafen's analog matrix is not selectable). The stock value of each drive and CPU timing setting is listed under [Settings](#settings).
+> If you run other PC-FX titles with this build, reports are welcome. For comparison, `pcfx.shader none`, `pcfx.videoip 0`, `pcfx.chroma_gain 1.0` and `pcfx.gamma 1.0` turn off the display options and leave the unsmoothed picture in plain BT.601 colour (stock Mednafen's analog matrix is not selectable). The stock value of each drive and CPU timing setting is listed under [Settings](#settings).
 
 **Patch:** [romhacking.net](https://www.romhacking.net/translations/7504/) · [archive.org](https://archive.org/details/pauldaniel-PCFX-english-translations)
 **Footage:** [youtube.com/@paul_daniel_gaming](https://www.youtube.com/@paul_daniel_gaming)
@@ -21,7 +21,7 @@ Two of them are correctness bugs in Mednafen's PC-FX core that had gone unfound 
 
 1. [Grey block fix](#1-grey-block-fix--rainbowcpp) — discarded quantizer opcodes
 2. [Colour matrix](#2-colour-matrix--kingcpp) — wrong YUV→RGB coefficients
-3. [Display shaders: RAVU and CRT presets](#3-display-shaders-ravu-and-crt-presets-driversshadercpp) — stair steps on diagonal edges
+3. [Display: smoothing and CRT presets](#3-display-smoothing-and-crt-presets-driversshadercpp) — stair steps on diagonal edges
 4. [Confetti bar repair](#4-confetti-bar-repair--rainbowcpp) — corrupt strip detection
 5. [CD seek latency](#5-cd-seek-latency--scsicdcpp) — head travel delay
 6. [Hardware timing calibration](#6-hardware-timing-calibration) — drive and CPU timing against a 60 fps capture
@@ -187,7 +187,7 @@ Open `king.cpp`, find `RebuildUVLUT`, read the four coefficients, and compare th
 
 ---
 
-## 3. Display shaders: RAVU and CRT presets (`drivers/shader.cpp`)
+## 3. Display: smoothing and CRT presets (`drivers/shader.cpp`)
 
 ### The symptom
 
@@ -199,30 +199,34 @@ Until December 2026 this build carried blargg's `snes_ntsc` filter. It works alo
 
 ### What replaces it
 
-RAVU r2 by bjin ([mpv-prescalers](https://github.com/bjin/mpv-prescalers), LGPL-3.0-or-later), a 2x prescaler modelled on Google's RAISR. For each new pixel it measures the direction, strength and coherence of the luma gradient over a 4x4 window, picks one of 648 filters trained on real images, and takes a weighted sum of the neighbouring source pixels. It makes no pixel-match decisions and draws no shapes, which is how the rule-based pixel-art scalers (Eagle, 2xSaI, hq2x, xBR, SABR) distort text and video. Flat and noisy areas get an ordinary smooth filter.
+- With no shader, the PC-FX picture is drawn with bilinear smoothing: `pcfx.videoip` defaults to 1 in this build (stock Mednafen has defaulted every system to 0 since 2022). The hair's edge then moves smoothly from line to line.
+- The CRT presets below draw the picture as a CRT did, with scanlines, or with scanlines off as beams that merge into one another.
 
-The passes run in Mednafen's OpenGL driver:
+RAVU r2 (bjin's mpv-prescalers), carried from December 6 to 9, 2026, is removed. "Linear interpolation on Y axis only" (`ipynotx`) is removed from the shader list. A cfg naming either falls back to `none`.
 
-- passes 1 to 3 compute the three in-between positions of a 2x upscale into off-screen textures
-- pass 4 interleaves them with the source pixels into the 2x picture
-- a Catmull-Rom bicubic scales the 2x picture to the window and corrects RAVU's half-pixel offset
+### Stair-step test (December 2026)
 
-The weight table is stored as 16-bit fixed point split across two RGBA8 texture columns, so no floating-point texture support is needed. The largest quantisation error is 6.3e-6. `shader_ravu.inc` is generated from the mpv shader by `tools/genravu.py`.
+Manami Toyota's headshot on Wrestler Select at 5x, from a saved state. On each screen row, the outer edge of her hair, left and right, is located halfway between the background and the hair in linear light. The distance of those positions from a smooth curve (cubic, 31-row window) is split by the row's place within its PC-FX line (five screen rows per line); the stair score is the spread of the five means, in screen pixels, which is the part that repeats every line. A staircase scores about 1.8, a smooth edge under 0.5.
 
-### Requirements and fallback
+| picture | left | right | result |
+|---|---|---|---|
+| No shader, smoothing off (stock Mednafen) | 1.72 | 1.84 | fails |
+| No shader, smoothing on (this build's default) | 0.14 | 0.04 | passes |
+| SABR v3.0 | 0.13 | 0.18 | passes |
+| Goat, its scanlines on / off | 0.48 / 0.47 | 0.27 / 0.34 | passes |
+| CRT Guest Advanced NTSC, scanlines off | 0.25 | 0.18 | passes |
+| CRT Guest Advanced, scanlines off | 0.34 | 0.20 | passes |
+| CRT Guest Advanced HD, scanlines off | 0.18 | 0.21 | passes |
+| CRT Easymode, scanlines off (before this build: 0.95 / 0.93) | 0.20 | 0.16 | passes |
+| Auto Interpolation, Linear interpolation on X axis only | 1.66 | 1.87 | fails |
+| Sharper Auto Interpolation, Sharper linear interpolation on X axis only | 1.69 | 1.88 | fails |
+| Scale2x | 1.72 | 1.84 | fails |
+| Sharper bilinear interpolation | 0.97 | 1.04 | fails |
+| Sharper linear interpolation on Y axis only | 1.05 | 1.12 | fails |
+| Linear interpolation on Y axis only (removed from the list) | 0.40 | 0.30 | passes |
+| RAVU r2 (removed) | 0.05 | 0.03 | passes |
 
-GLSL 1.10 and framebuffer objects (OpenGL 3.0, `GL_ARB_framebuffer_object` or `GL_EXT_framebuffer_object`). Without framebuffer objects Mednafen reports it and reverts to the software video driver. The software driver runs no shaders and shows the picture unscaled by RAVU.
-
-### Measurements
-
-| test | result |
-|---|---|
-| 2x output against libplacebo running the original mpv shader, Toyota on Wrestler Select | mean difference 0.2 of 255; the 0.08% of pixels more than 2 levels apart are the animated name-bar markers and 8-bit rounding of the in-between passes |
-| Mesa limited to OpenGL 2.1, GLSL 1.10 and `GL_EXT_framebuffer_object` | picture identical to OpenGL 4.5 |
-| Framebuffer objects disabled | reverts to the software driver with the message above |
-| Emulation speed, frame skipping off, OpenGL drawn in software on two CPU cores, 60 s | 3,586 frames with RAVU, 3,586 with no shader |
-
-Played on the final build with RAVU at 5x: Queen of Queens Disc A (Wrestler Select, menus, Asuka's tips with Hokuto's tope con hilo and northern lights bomb, no confetti bar on any frame) and Disc B (title, Scenario Mode intro with no grey blocks, scenario Wrestler Select), Zenki FX (opening, title, story, character select, gameplay), Far East of Eden (intro, title, player select, fights) and Battle Heat (intro, fights).
+The shaders that fail stay in the list. At 5x the two auto interpolation shaders interpolate nothing, as the scale is a whole number, and Scale2x leaves a photograph as it is. With scanlines on, each line is its own beam and the score measures the scanline pattern itself (1.3 to 1.8 for the CRT presets), so the test applies to pictures without scanlines.
 
 ### CRT presets (December 2026)
 
@@ -261,6 +265,26 @@ The presets' own defaults darken the picture: on a flat field, white comes out a
 
 `crt_beans` has no brightness control; letting the beam fill the line at full brightness (`MaxSpotSize` 1.0, the top of its range) is the nearest it comes. Edge rise and both differences are in PC-FX pixels and CIELAB units; a difference of about 2 is the smallest a viewer notices side by side.
 
+### Calibration with scanlines off (December 2026)
+
+The values above assume scanline gaps taking away light. With the scanlines off, each preset has its own calibrated set, which the Scanlines switch (section 12) applies:
+
+- **Smoothing between lines.** A horizontal edge is rendered and its vertical 10-90% rise measured in PC-FX lines. Each preset's scanline-free mode is set by bisection so the rise matches the console's own edge, 0.85 pixel (measured horizontally above), taking the beam spot as round: Guest `no_scanlines`, Easymode `SHARPNESS_V` (0, its softest, gives 0.79). No line structure is left on a flat field.
+- **Brightness and gamma.** Fitted again on the scanline-free picture, as above.
+
+| preset | calibrated, scanlines off | flat-field difference: on / off before / off now | against the capture: on / off before / off now | vertical rise, off before / now (lines) |
+|---|---|---|---|---|
+| `crt_guest_ntsc` | `no_scanlines` 1.27, `brightboost` 0.812, `brightboost1` 1.328, `gamma_out` 2.106 | 1.05 / 4.76 / 0.99 | 7.8 / 15.9 / 8.1 | 0.75 / 0.85 |
+| `crt_guest` | `no_scanlines` 1.15, `brightboost` 0.803, `brightboost1` 1.409, `gamma_out` 2.528 | 1.03 / 5.41 / 0.92 | 7.2 / 14.8 / 8.1 | 0.79 / 0.85 |
+| `crt_guest_hd` | `no_scanlines` 1.32, `brightboost` 0.85, `brightboost1` 1.303, `gamma_out` 1.894 | 0.97 / 4.27 / 0.86 | 7.5 / 14.2 / 8.2 | 0.74 / 0.84 |
+| `crt_easymode` | `SCANLINE_STRENGTH` 0, `SHARPNESS_V` 0, `BRIGHT_BOOST` 1.197, `GAMMA_OUTPUT` 1.935 | 0.95 / 4.60 / 1.17 | 7.7 / 10.0 / 7.3 | 0.43 / 0.79 |
+
+"Before" is the switch as it was: `no_scanlines` 1 or Easymode `SCANLINE_STRENGTH` 0 at the values for scanlines on, which left the picture too bright (mid-grey at 142 to 149 for 128) and, on Easymode, each line repeated with no blending. `crt_beans` draws scanlines with every setting and has one set.
+
+**Mednafen's own scanlines** (with no shader, SABR, Scale2x or an interpolation shader) darken the lower half of each line by the strength set. The flat colours were modelled through that and `pcfx.gamma` fitted for each strength in steps of 5%: 0.994 at 10%, 1.064 at 30% (the switch's default), 1.131 at 50% and 1.237 at 100%, against 0.96 without. At 30% the flat-field difference falls from 6.06 to 4.33; a midtone gamma cannot give back the white, which shows at 221 of 255.
+
+Checked on the final build with the stair-step test above, through the Scanlines switch on every preset, and on the menu's Colour page and All calibrated button (change log section 25).
+
 Each preset also takes overrides from `pcfx.shader.<preset>.params`, for example `pcfx.shader.crt_easymode.params BRIGHT_BOOST=1.20,GAMMA_OUTPUT=1.80`. Names are the preset's own parameter names (listed in `shader_crt_data.inc`). A name the preset lacks, or a value that is not a number, is reported and skipped. An empty setting keeps the calibrated defaults.
 
 ### Requirements and fallback, CRT presets
@@ -281,11 +305,11 @@ Played with `crt_easymode` at 1620x1160 on the first build, and with all five pr
 
 ### Settings
 
-`pcfx.shader` defaults to `none`. `pcfx.shader ravu` turns RAVU on; `crt_guest_ntsc`, `crt_guest`, `crt_guest_hd`, `crt_easymode` and `crt_beans` select a CRT preset. The `pcfx.ntsc` lines in a cfg from an earlier build are ignored.
+`pcfx.shader` defaults to `none`, with `pcfx.videoip` 1 (bilinear smoothing). `crt_guest_ntsc`, `crt_guest`, `crt_guest_hd`, `crt_easymode` and `crt_beans` select a CRT preset. The `pcfx.ntsc` lines in a cfg from an earlier build are ignored, and `pcfx.shader ravu` or `ipynotx` counts as `none`.
 
 ### Verify it yourself
 
-Open Wrestler Select at 5x with `pcfx.shader none`, then with `pcfx.shader ravu` or one of the CRT presets, and compare the crown of Manami Toyota's hair. The BIOS menu (the disc icon, the pointing hand and the knight art) shows at once whether a shader reshapes single-pixel lines.
+Open Wrestler Select at 5x with `pcfx.shader none` and `pcfx.videoip 0`, then with `pcfx.videoip 1` or one of the CRT presets with scanlines on and off (Shift+F4), and compare the crown of Manami Toyota's hair. The BIOS menu (the disc icon, the pointing hand and the knight art) shows at once whether a shader reshapes single-pixel lines.
 
 ---
 
@@ -601,12 +625,12 @@ Settings are changed from inside Mednafen, during a game, with no editing of `me
 
 **In a game.** F4 (`command.toggle_menu`) opens the menu and pauses the game. Escape, F4 or Resume game closes it. With "Game keeps running" ticked, the game runs behind the menu without input, so colour changes show as they are made.
 
-**Scanlines switch.** One switch turns scanlines on or off whichever shader is in use. It sits on the menu's top bar and at the top of the Picture page, and Shift+F4 (`command.toggle_scanlines`) does the same during play without the menu. Off turns off every source: Mednafen's own (`<system>.scanlines`), Goat's (`shader.goat.slen`) and the CRT preset's own (Guest `no_scanlines`, Easymode `SCANLINE_STRENGTH`). On turns on the shader's own: a CRT preset's at its calibrated value, Goat's, or with any other shader Mednafen's at `menu.scanline_level` % (default 30; turning the switch off remembers the strength in use). CRT Beans always draws scanlines, and the switch says so.
+**Scanlines switch.** One switch turns scanlines on or off whichever shader is in use. It sits on the menu's top bar and at the top of the Picture page, and Shift+F4 (`command.toggle_scanlines`) does the same during play without the menu. Off turns off every source: Mednafen's own (`<system>.scanlines`), Goat's (`shader.goat.slen`) and the CRT preset's own (Guest `no_scanlines`, Easymode `SCANLINE_STRENGTH`). On turns on the shader's own, Goat's, or with any other shader Mednafen's at `menu.scanline_level` % (default 30; turning the switch off remembers the strength in use). For a CRT preset the switch moves every parameter of its scanline-free calibration (section 3) between its two calibrated values, and with Mednafen's own scanlines it moves `pcfx.gamma` between its calibrated values for that strength and for none; a value changed by hand stays as it is. CRT Beans always draws scanlines, and the switch says so. Letting go of Shift before F4 does not open the menu.
 
 The pages:
 
-- Picture: the shader, the options of the selected CRT preset beside the build's calibrated values (section 3), scaling and display. The CRT options start with the main controls of that preset: Scanlines and Mask on or off, with mask strength, sharpness, brightness and the like as sliders. Every parameter of the preset follows, under the shader author's own name and range, grouped as the shader groups them. A changed value shows in blue, and clicking its calibrated value puts it back. When Mednafen's own scanlines are on as well, the page says so and offers to turn them off. Picking a shader sets up its calibrated values with it: the CRT preset's own parameters with no overrides, no Mednafen scanlines, special scaler or temporal blur on top, and the colour defaults the presets were fitted on (section 2).
-- Colour (PC-FX): `pcfx.chroma_gain` and `pcfx.gamma`, which now take effect while a game runs.
+- Picture: the shader, the options of the selected CRT preset beside the build's calibrated values (section 3), scaling and display. The CRT options start with the main controls of that preset: Scanlines and Mask on or off, with mask strength, sharpness, brightness and the like as sliders. Every parameter of the preset follows, under the shader author's own name and range, grouped as the shader groups them. The Calibrated column follows the Scanlines switch, as do the blue marking of a changed value, the count of changed parameters and All calibrated; clicking a calibrated value puts it back. When Mednafen's own scanlines are on as well, the page says so and offers to turn them off. Picking a shader sets up its calibrated values with it: the CRT preset's own parameters with no overrides, no Mednafen scanlines, special scaler or temporal blur on top, and the colour defaults the presets were fitted on (section 2).
+- Colour (PC-FX): `pcfx.chroma_gain` and `pcfx.gamma`, which now take effect while a game runs, with their calibrated values for the scanlines in use and a Calibrated colour button that puts both back.
 - Accuracy (PC-FX): the hardware-measured settings of sections 6 to 10, in five groups (CD drive, V810 CPU, memory and K-BUS, video chips, sound). One switch turns the CD seek latency and drive timing on with every CD drive setting at its calibrated value, or off with stock Mednafen's behaviour (no seek delay, 64 KB buffer, no read-ahead, no reset or spin-up delays). Each other group has a button that restores its calibrated values.
 - Controllers: the joysticks and gamepads Mednafen found, numbered as the button mappings show them ("Pad 1"), with the ID each mapping names.
 - Log: Mednafen's messages since it started, as written to the console, with Copy all and Clear.
@@ -696,8 +720,9 @@ All in `mednafen.cfg`, no rebuild needed, and all available in the built-in menu
 ```
 pcfx.chroma_gain       0.5–2.0    colour purity, 1.0 = plain BT.601, default 0.93 (fitted to hardware, section 2)
 pcfx.gamma             0.5–2.0    midtone depth, 1.0 = off, default 0.96 (fitted to hardware, section 2)
-pcfx.shader            none       default; ravu or a CRT preset: crt_guest_ntsc, crt_guest,
+pcfx.shader            none       default; or a CRT preset: crt_guest_ntsc, crt_guest,
                                   crt_guest_hd, crt_easymode, crt_beans (section 3)
+pcfx.videoip           1          bilinear smoothing with no shader, default 1 in this build (section 3)
 pcfx.shader.crt_*.params          parameter overrides for that CRT preset, "name=value" pairs;
                                   empty (default) keeps the calibrated values (section 3)
 pcfx.hwcheck           off        hardware checks: off, report or strict (section 13)
@@ -774,14 +799,14 @@ mednafen/src/hw_cpu/v810/v810_cpu.cpp, v810_cpu.h, v810_oploop.inc
 mednafen/src/hw_video/huc6270/vdc.cpp, vdc.h
                                       sprite limits from the line's timing (PC-FX only),
                                       power-on hang fix (section 11)
-mednafen/src/drivers/shader.cpp, shader.h, shader_ravu.inc
-                                      RAVU passes and weight table (section 3)
+mednafen/src/drivers/shader.cpp, shader.h
+                                      CRT preset entry points (section 3)
 mednafen/src/drivers/shader_crt.inc, shader_crt_data.inc
                                       CRT preset runner and the cross-compiled presets (section 3)
 mednafen/src/drivers/opengl.cpp, opengl.h
-                                      framebuffer objects, OpenGL 3.0 entry points, pass hooks
+                                      framebuffer objects, OpenGL 3.0 entry points, CRT pass hook
                                       after the frame upload
-mednafen/src/drivers/video.cpp        "ravu" and CRT preset shader choices, CRT parameter settings,
+mednafen/src/drivers/video.cpp        CRT preset shader choices and names, PC-FX smoothing default, CRT parameter settings,
                                       menu drawing and the game list's window (section 12)
 mednafen/src/drivers/menu.cpp, menu.h built-in menu and game list (section 12)
 mednafen/src/drivers/imgui_gl.cpp, imgui_gl.h
@@ -801,7 +826,6 @@ mednafen/src/mednafen.cpp, mednafen-driver.h, settings.cpp, settings.h
                                       (MDFNI_SetLaunchOverrides, SettingsManager::SetOverride)
 mednafen/src/drivers/Makefile.am, Makefile.in
                                       menu and Dear ImGui sources
-tools/genravu.py                      generates shader_ravu.inc from the mpv shader
 tools/gencrt.py                       generates shader_crt_data.inc from libretro slang presets
 tools/gencrtdesc.py                   generates shader_crt_desc.inc (parameter names and ranges for the menu)
 mednafen/src/pcfx/hwcheck.h           hardware checks (section 13)
@@ -817,7 +841,7 @@ Section 10 changes `hw_cpu/v810/v810_cpu.cpp`, `v810_cpu.h` and `v810_oploop.inc
 
 Section 12 also changes `king.cpp`, `king.h` and `pcfx.cpp` (colour settings applied while a game runs).
 
-Everything else is stock. `shader_ravu.inc`, `shader_crt.inc` and `shader_crt_data.inc` are `#include`d into `shader.cpp` rather than compiled separately. The built-in menu adds source files, listed in `src/drivers/Makefile.am` and in the committed `src/drivers/Makefile.in`. The CI runs `configure` and `make` without `autoreconf` and builds from the committed `Makefile.in`, so a `Makefile.am` edit alone would be ignored.
+Everything else is stock. `shader_crt.inc` and `shader_crt_data.inc` are `#include`d into `shader.cpp` rather than compiled separately. The built-in menu adds source files, listed in `src/drivers/Makefile.am` and in the committed `src/drivers/Makefile.in`. The CI runs `configure` and `make` without `autoreconf` and builds from the committed `Makefile.in`, so a `Makefile.am` edit alone would be ignored.
 
 Build exactly as upstream: see `README_linux_compile.md`, `README_Windows_compile.md`, `README_macOS_compile.md`. `build_windows.sh` cross-compiles the Windows binary on Linux using the same Fedora container recipe the CI uses.
 
@@ -851,7 +875,7 @@ Recorded so nobody re-treads it.
 
 ## Licence
 
-Mednafen is GPL-2, © Mednafen Team. RAVU (`shader_ravu.inc`, generated from `ravu-r2-rgb.hook` in bjin's [mpv-prescalers](https://github.com/bjin/mpv-prescalers)) is LGPL-3.0-or-later (text in `mednafen/src/drivers/LICENSE_RAVU_LGPL-3.0.txt`). The CRT presets in `shader_crt_data.inc` are generated from libretro/slang-shaders: crt-guest-advanced, -ntsc and -hd © guest(r), GPL-2.0-or-later; crt-easymode by EasyMode, GPL; crt-beans © 2024 Andrew Duffey, MIT (text in `mednafen/src/drivers/LICENSE_CRT_BEANS_MIT.txt`), with its blue-noise texture by Calinou, CC0. The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify. Dear ImGui (`mednafen/src/drivers/imgui`) is © 2014-2026 Omar Cornut, MIT (text in `mednafen/src/drivers/imgui/LICENSE.txt`). stb_image 2.30 (`mednafen/src/drivers/stb`), used for the game list snapshots, is © 2017 Sean Barrett, MIT or public domain (text in `mednafen/src/drivers/stb/LICENSE.txt`). The GPL version 3 text that LGPL version 3 incorporates and the CC0 1.0 text are in `mednafen/src/drivers/LICENSE_GPL-3.0.txt` and `LICENSE_CC0-1.0.txt`.
+Mednafen is GPL-2, © Mednafen Team. The CRT presets in `shader_crt_data.inc` are generated from libretro/slang-shaders: crt-guest-advanced, -ntsc and -hd © guest(r), GPL-2.0-or-later; crt-easymode by EasyMode, GPL; crt-beans © 2024 Andrew Duffey, MIT (text in `mednafen/src/drivers/LICENSE_CRT_BEANS_MIT.txt`), with its blue-noise texture by Calinou, CC0. The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify. Dear ImGui (`mednafen/src/drivers/imgui`) is © 2014-2026 Omar Cornut, MIT (text in `mednafen/src/drivers/imgui/LICENSE.txt`). stb_image 2.30 (`mednafen/src/drivers/stb`), used for the game list snapshots, is © 2017 Sean Barrett, MIT or public domain (text in `mednafen/src/drivers/stb/LICENSE.txt`). The CC0 1.0 text is in `mednafen/src/drivers/LICENSE_CC0-1.0.txt`.
 
 The Windows build from Actions > Build carries `COPYING`, `NOTICES_WINDOWS.txt` (each component, its licence and where its text is) and a `licenses` folder with the licence texts above, the licence files of the Fedora package each DLL comes from (for zlib and win-iconv, whose packages ship none, the texts in `mednafen/licenses-windows`), and `DLL_PACKAGES.txt`, which names that package for each DLL.
 

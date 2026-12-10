@@ -452,20 +452,6 @@ void OpenGL_Blitter::Blit(const MDFN_Surface *src_surface, const MDFN_Rect *src_
  }
  else
  {
-  if(shader && shader->IsMultiPass())
-  {
-   unsigned pp_w, pp_h, pp_tw, pp_th;
-
-   shader->RunPrePasses(textures[0], tex_src_rect.w, tex_src_rect.h, tmpwidth, tmpheight, &pp_w, &pp_h, &pp_tw, &pp_th);
-
-   MDFN_Rect pp_rect;
-   pp_rect.x = 0;
-   pp_rect.y = 0;
-   pp_rect.w = pp_w;
-   pp_rect.h = pp_h;
-   MakeSourceCoords(&pp_rect, src_coords, pp_tw, pp_th, 0);
-  }
-
   //
   // Draw texture
   //
@@ -815,7 +801,7 @@ OpenGL_Blitter::OpenGL_Blitter(int scanlines, ShaderType pixshader, const Shader
 
   LFG(glGetObjectParameterivARB);
 
-  if(pixshader == SHADER_RAVU || ShaderIsCRT(pixshader))
+  if(ShaderIsCRT(pixshader))
   {
    static const char* const fbo_names[2][5] =
    {
