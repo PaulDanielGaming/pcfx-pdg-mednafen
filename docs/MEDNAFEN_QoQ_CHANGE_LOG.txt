@@ -55,7 +55,7 @@ PC-FX PDG Mednafen : change log
   Shadoff. Section 8 has the details. Section 9 covers item 7,
   section 10 item 8, section 11 item 9 and section 12 item 10.
   Section 18 covers item 11, section 19 item 12.
-  Sections 15 to 17 and 25 to 27 cover item 5; section 15 also
+  Sections 15 to 17 and 25 to 28 cover item 5; section 15 also
   covers the colour recalibration. RAVU (section 15) was
   removed on Dec 9 2026 (section 25).
 
@@ -1622,6 +1622,8 @@ PC-FX PDG Mednafen : change log
                     brightboost1 1.409, gamma_out 2.528
     crt_guest_hd    no_scanlines 1.32, brightboost 0.85,
                     brightboost1 1.303, gamma_out 1.894
+    (brightboost and brightboost1 of these three trimmed on
+    Dec 10 2026, section 28)
     crt_easymode    SCANLINE_STRENGTH 0, SHARPNESS_V 0,
                     BRIGHT_BOOST 1.197, GAMMA_OUTPUT 1.935
                     (SHARPNESS_V 0 is Easymode's softest
@@ -1862,6 +1864,77 @@ PC-FX PDG Mednafen : change log
     resized to 1000x650.
     Replays of the four games as section 25.
     Not tested: maximizing (no window manager here); Windows.
+
+----------------------------------------------------------------
+28. CALIBRATION CHECKED IN THE EMULATOR; SCANLINES-OFF
+    BRIGHTNESS TRIMMED (Dec 10 2026)
+----------------------------------------------------------------
+
+  METHOD
+    The running build, Queen of Queens screen of the capture
+    benchmark (section 17), xscale 5 x yscale 5 (5.625 x 5 per
+    PC-FX pixel, as calibrated), state loaded and paused.
+    Scanlines off through Shift+F4, then the state loaded
+    again (the screen fades to black about 6 s after the
+    state on its own, with or without the switch).
+    Each grab scored against the capture (2,462 patches) and
+    the mean L*, a* and b* difference taken; the CRT grabs also
+    compared pixel by pixel with crtrender at the calibrated
+    values on the emulator's own frame.
+
+  BEFORE
+    state                       capture   dL*
+    no shader                     6.92   -2.28
+    crt_guest_ntsc on / off       7.92 / 8.08   +0.24 / +1.24
+    crt_guest on / off            7.29 / 8.10   -0.26 / +1.50
+    crt_guest_hd on / off         7.56 / 8.28   -0.48 / +1.71
+    crt_easymode on / off         7.73 / 7.27   +0.16 / +0.16
+    crt_beans                     7.54   -3.82
+    no shader, scanlines 30%     13.66   -8.23
+    Emulator against crtrender: mean difference 0.00 to 0.02,
+    no pixel more than 8 levels apart.
+    a* +2.2 to +3.0 and b* -2.5 to -3.3 in every state, no
+    shader included.
+
+  FINDING
+    The three Guest scanlines-off sets were 1.0 to 2.2 L*
+    brighter than their scanlines-on sets (flat field: white
+    255 against 250, mid-grey 127 to 128 against 124 to 127).
+
+  CHANGE (drivers/menu.cpp, CRT_Off*)
+    brightboost and brightboost1 scaled to match the on set's
+    lightness against the capture:
+    crt_guest_ntsc  x0.955  0.812 / 1.328 -> 0.775 / 1.268
+    crt_guest       x0.912  0.803 / 1.409 -> 0.732 / 1.285
+    crt_guest_hd    x0.923  0.85  / 1.303 -> 0.785 / 1.203
+    Offline: capture 8.06 / 8.10 / 8.17 -> 7.71 / 7.59 / 7.49;
+    flat field 0.99 / 0.92 / 0.86 -> 1.20 / 1.58 / 1.64; flat
+    white 252.0 / 250.1 / 250.1 and mid 123.9 / 123.3 / 122.9
+    (on sets 251.2 / 250.5 / 250.0 and 123.8 / 126.8 / 124.4).
+    crt_easymode unchanged (on and off match).
+    drivers/video.cpp CRT_MoveOldOffSet: a saved set whose
+    no_scanlines, brightboost and brightboost1 are exactly
+    the earlier off values is moved to the new values when
+    the game starts, and the setting is saved.
+
+  AFTER (emulator)
+    crt_guest_ntsc off  7.80  +0.24
+    crt_guest off       7.70  -0.26
+    crt_guest_hd off    7.50  -0.60
+    A saved earlier set (crt_guest, crt_guest_hd) is moved to
+    the new values; Shift+F4 from it returns the calibrated
+    scanlines-on picture (7.29, -0.26); a hand-set brightboost
+    0.9 is left as it is.
+
+  NOT CHANGED
+    Mednafen's own scanlines (no shader): pcfx.gamma 0.90 to
+    1.45 scores 13.40, 13.32 (0.96), 13.27 (1.00), 13.66
+    (1.064), 14.41, 15.46, 16.57, 18.61. White cannot be given
+    back (section 25); 1.064 stays, fitted on the flat fields.
+    crt_beans: no brightness control.
+    The a*/b* offset: the same with and without scanlines and
+    with no shader, so it belongs to the base colour (section
+    2); not traced further.
 
 ================================================================
 SETTINGS REFERENCE

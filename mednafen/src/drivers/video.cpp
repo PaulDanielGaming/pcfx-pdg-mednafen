@@ -645,6 +645,93 @@ static int win_user_w = 0, win_user_h = 0;
 static double win_last_xscale = 0, win_last_yscale = 0;
 static std::string win_snp;
 
+//
+// The scanlines-off brightness of the three Guest presets was trimmed on
+// Dec 10 2026 (menu.cpp, CRT_Off*).  A parameter set saved with the switch
+// off before then still holds the earlier brightboost and brightboost1; when
+// both match those exactly (with that preset's no_scanlines value), they are
+// moved to the new values.  Anything else is left as it is.
+//
+static std::string CRT_MoveOldOffSet(const char* preset, const std::string& params)
+{
+ static const struct
+ {
+  const char* preset;
+  double no_scanlines;
+  double old_bb, old_bb1;
+  const char* new_bb;
+  const char* new_bb1;
+ } moves[] =
+ {
+  { "crt_guest_ntsc", 1.27, 0.812, 1.328, "0.775", "1.268" },
+  { "crt_guest",      1.15, 0.803, 1.409, "0.732", "1.285" },
+  { "crt_guest_hd",   1.32, 0.85,  1.303, "0.785", "1.203" },
+ };
+
+ for(auto const& m : moves)
+ {
+  if(strcmp(m.preset, preset))
+   continue;
+
+  std::vector<std::pair<std::string, std::string>> kv;
+  size_t pos = 0;
+
+  while(pos < params.size())
+  {
+   while(pos < params.size() && (params[pos] == ' ' || params[pos] == ','))
+    pos++;
+
+   size_t end = pos;
+
+   while(end < params.size() && params[end] != ' ' && params[end] != ',')
+    end++;
+
+   if(end > pos)
+   {
+    const std::string tok = params.substr(pos, end - pos);
+    const size_t eq = tok.find('=');
+
+    if(eq == std::string::npos)
+     return params;
+
+    kv.push_back({ tok.substr(0, eq), tok.substr(eq + 1) });
+   }
+   pos = end;
+  }
+
+  auto val = [&](const char* name, double want) -> int
+  {
+   for(size_t i = 0; i < kv.size(); i++)
+    if(kv[i].first == name)
+     return (fabs(strtod(kv[i].second.c_str(), nullptr) - want) < 1e-6) ? (int)i : -2;
+   return -1;
+  };
+
+  const int ins = val("no_scanlines", m.no_scanlines);
+  const int ibb = val("brightboost", m.old_bb);
+  const int ibb1 = val("brightboost1", m.old_bb1);
+
+  if(ins < 0 || ibb < 0 || ibb1 < 0)
+   return params;
+
+  kv[ibb].second = m.new_bb;
+  kv[ibb1].second = m.new_bb1;
+
+  std::string out;
+
+  for(auto const& e : kv)
+  {
+   if(!out.empty())
+    out += ' ';
+   out += e.first + "=" + e.second;
+  }
+
+  return out;
+ }
+
+ return params;
+}
+
 static void GenerateWindowedDestRect(void)
 {
  exs = video_settings.xscale;
@@ -966,7 +1053,16 @@ void Video_Sync(MDFNGI *gi)
 
  video_settings.shader_params.crt_params.clear();
  if(ShaderIsCRT(video_settings.shader))
-  video_settings.shader_params.crt_params = MDFN_GetSettingS(snp + "shader." + CRT_PresetNames[video_settings.shader - SHADER_CRT_GUEST_NTSC] + ".params");
+  {
+  const std::string pname = snp + "shader." + CRT_PresetNames[video_settings.shader - SHADER_CRT_GUEST_NTSC] + ".params";
+  const std::string saved = MDFN_GetSettingS(pname);
+  const std::string moved = CRT_MoveOldOffSet(CRT_PresetNames[video_settings.shader - SHADER_CRT_GUEST_NTSC], saved);
+
+  if(moved != saved)
+   MDFNI_SetSetting(pname, moved);
+
+  video_settings.shader_params.crt_params = moved;
+ }
  //
  //
  if(0)

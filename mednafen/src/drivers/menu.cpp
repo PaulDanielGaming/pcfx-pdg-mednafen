@@ -1645,9 +1645,13 @@ struct CRT_OffParam
  double value;
 };
 
-static const CRT_OffParam CRT_OffGuestNTSC[] = { { "no_scanlines", 1.27 }, { "brightboost", 0.812 }, { "brightboost1", 1.328 }, { "gamma_out", 2.106 } };
-static const CRT_OffParam CRT_OffGuest[] = { { "no_scanlines", 1.15 }, { "brightboost", 0.803 }, { "brightboost1", 1.409 }, { "gamma_out", 2.528 } };
-static const CRT_OffParam CRT_OffGuestHD[] = { { "no_scanlines", 1.32 }, { "brightboost", 0.85 }, { "brightboost1", 1.303 }, { "gamma_out", 1.894 } };
+// brightboost and brightboost1 trimmed on Dec 10 2026 (from 0.812/1.328,
+// 0.803/1.409 and 0.85/1.303) so the picture with scanlines off carries the
+// same light as with them on, measured against the hardware capture.
+// video.cpp moves a saved set with the earlier values to these.
+static const CRT_OffParam CRT_OffGuestNTSC[] = { { "no_scanlines", 1.27 }, { "brightboost", 0.775 }, { "brightboost1", 1.268 }, { "gamma_out", 2.106 } };
+static const CRT_OffParam CRT_OffGuest[] = { { "no_scanlines", 1.15 }, { "brightboost", 0.732 }, { "brightboost1", 1.285 }, { "gamma_out", 2.528 } };
+static const CRT_OffParam CRT_OffGuestHD[] = { { "no_scanlines", 1.32 }, { "brightboost", 0.785 }, { "brightboost1", 1.203 }, { "gamma_out", 1.894 } };
 static const CRT_OffParam CRT_OffEasymode[] = { { "SCANLINE_STRENGTH", 0.0 }, { "SHARPNESS_V", 0.0 }, { "BRIGHT_BOOST", 1.197 }, { "GAMMA_OUTPUT", 1.935 } };
 
 static void CRT_OffSetFor(unsigned which, const CRT_OffParam** p, size_t* n)

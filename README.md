@@ -271,12 +271,13 @@ The values above assume scanline gaps taking away light. With the scanlines off,
 
 - **Smoothing between lines.** A horizontal edge is rendered and its vertical 10-90% rise measured in PC-FX lines. Each preset's scanline-free mode is set by bisection so the rise matches the console's own edge, 0.85 pixel (measured horizontally above), taking the beam spot as round: Guest `no_scanlines`, Easymode `SHARPNESS_V` (0, its softest, gives 0.79). No line structure is left on a flat field.
 - **Brightness and gamma.** Fitted again on the scanline-free picture, as above.
+- **Same light as with scanlines on.** Checked against the hardware capture in the emulator itself (December 10), the three Guest sets fitted this way came out 1.0 to 2.2 L* brighter than their scanlines-on sets (white 255 on a flat field against 250). `brightboost` and `brightboost1` were trimmed by 4.5% (NTSC), 8.8% (Guest) and 7.7% (HD) to match, so switching the scanlines off no longer brightens the picture. A set saved with the earlier values is moved to the new ones when the game starts.
 
 | preset | calibrated, scanlines off | flat-field difference: on / off before / off now | against the capture: on / off before / off now | vertical rise, off before / now (lines) |
 |---|---|---|---|---|
-| `crt_guest_ntsc` | `no_scanlines` 1.27, `brightboost` 0.812, `brightboost1` 1.328, `gamma_out` 2.106 | 1.05 / 4.76 / 0.99 | 7.8 / 15.9 / 8.1 | 0.75 / 0.85 |
-| `crt_guest` | `no_scanlines` 1.15, `brightboost` 0.803, `brightboost1` 1.409, `gamma_out` 2.528 | 1.03 / 5.41 / 0.92 | 7.2 / 14.8 / 8.1 | 0.79 / 0.85 |
-| `crt_guest_hd` | `no_scanlines` 1.32, `brightboost` 0.85, `brightboost1` 1.303, `gamma_out` 1.894 | 0.97 / 4.27 / 0.86 | 7.5 / 14.2 / 8.2 | 0.74 / 0.84 |
+| `crt_guest_ntsc` | `no_scanlines` 1.27, `brightboost` 0.775, `brightboost1` 1.268, `gamma_out` 2.106 | 1.05 / 4.76 / 1.20 | 7.8 / 15.9 / 7.7 | 0.75 / 0.85 |
+| `crt_guest` | `no_scanlines` 1.15, `brightboost` 0.732, `brightboost1` 1.285, `gamma_out` 2.528 | 1.03 / 5.41 / 1.58 | 7.2 / 14.8 / 7.6 | 0.79 / 0.85 |
+| `crt_guest_hd` | `no_scanlines` 1.32, `brightboost` 0.785, `brightboost1` 1.203, `gamma_out` 1.894 | 0.97 / 4.27 / 1.64 | 7.5 / 14.2 / 7.5 | 0.74 / 0.84 |
 | `crt_easymode` | `SCANLINE_STRENGTH` 0, `SHARPNESS_V` 0, `BRIGHT_BOOST` 1.197, `GAMMA_OUTPUT` 1.935 | 0.95 / 4.60 / 1.17 | 7.7 / 10.0 / 7.3 | 0.43 / 0.79 |
 
 "Before" is the switch as it was: `no_scanlines` 1 or Easymode `SCANLINE_STRENGTH` 0 at the values for scanlines on, which left the picture too bright (mid-grey at 142 to 149 for 128) and, on Easymode, each line repeated with no blending. `crt_beans` draws scanlines with every setting and has one set.
@@ -284,6 +285,20 @@ The values above assume scanline gaps taking away light. With the scanlines off,
 **Mednafen's own scanlines** (with no shader, SABR, Scale2x or an interpolation shader) darken the lower half of each line by the strength set. The flat colours were modelled through that and `pcfx.gamma` fitted for each strength in steps of 5%: 0.994 at 10%, 1.064 at 30% (the switch's default), 1.131 at 50% and 1.237 at 100%, against 0.96 without. At 30% the flat-field difference falls from 6.06 to 4.33; a midtone gamma cannot give back the white, which shows at 221 of 255.
 
 Checked on the final build with the stair-step test above, through the Scanlines switch on every preset, and on the menu's Colour page and All calibrated button (change log section 25).
+
+**Checked in the emulator (December 10).** Every state was grabbed from the running build at the calibration scale (5.625 x 5 per PC-FX pixel) on the same Queen of Queens screen and scored against the hardware capture, with the mean lightness difference (L*, emulator minus capture) over the 2,462 patches:
+
+| state | against the capture | L* |
+|---|---|---|
+| no shader, no scanlines | 6.9 | -2.3 |
+| `crt_guest_ntsc` on / off | 7.9 / 7.8 | +0.2 / +0.2 |
+| `crt_guest` on / off | 7.3 / 7.7 | -0.3 / -0.3 |
+| `crt_guest_hd` on / off | 7.6 / 7.5 | -0.5 / -0.6 |
+| `crt_easymode` on / off | 7.7 / 7.3 | +0.2 / +0.2 |
+| `crt_beans` | 7.5 | -3.8 |
+| no shader, Mednafen's scanlines at 30% | 13.7 | -8.2 |
+
+The CRT presets' output in the emulator matches the offline renders the calibration was fitted on (mean difference 0.02 of 255 or less). Every state, with or without scanlines, shares the same colour offset from the capture (a* +2.2 to +3.0, b* -2.5 to -3.3), so it comes from the base colour of section 2, not from the scanline settings. Mednafen's own scanlines darken half of each line in the 8-bit picture, so white cannot be given back: with `pcfx.gamma` from 0.90 to 1.45 the score stays between 13.3 (at 1.0) and 18.6, and 1.064 scores 13.7. `crt_beans` has no brightness control (above).
 
 ### 1080p and 4K (December 2026)
 
