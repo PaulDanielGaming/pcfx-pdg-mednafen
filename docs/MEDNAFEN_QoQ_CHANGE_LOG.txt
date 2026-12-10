@@ -55,7 +55,7 @@ PC-FX PDG Mednafen : change log
   Shadoff. Section 8 has the details. Section 9 covers item 7,
   section 10 item 8, section 11 item 9 and section 12 item 10.
   Section 18 covers item 11, section 19 item 12.
-  Sections 15 to 17, 25 and 26 cover item 5; section 15 also
+  Sections 15 to 17 and 25 to 27 cover item 5; section 15 also
   covers the colour recalibration. RAVU (section 15) was
   removed on Dec 9 2026 (section 25).
 
@@ -1812,6 +1812,56 @@ PC-FX PDG Mednafen : change log
     its own after missing its start key).
     Not tested: a real 4K display; speed at 4K on a given
     graphics card.
+
+----------------------------------------------------------------
+27. RESIZABLE WINDOW (Dec 10 2026)
+----------------------------------------------------------------
+
+  REQUEST
+    Scale the window by dragging it, keeping the picture's
+    shape.
+
+  CHANGE (drivers/video.cpp)
+    The window is created with SDL_WINDOW_RESIZABLE, minimum
+    320 x 240. Each frame, in a window with the OpenGL driver,
+    BlitScreen compares the window's size with the last one
+    used. When it differs, the picture is fitted inside the
+    window at the xscale:yscale ratio, centred (black borders),
+    the viewport and message bar are rebuilt, and the screen
+    is cleared. No shader or GL context is rebuilt, so dragging
+    is smooth; the CRT pass textures follow the new size on
+    the next frame.
+    GenerateWindowedDestRect does the fit (win_user_sized,
+    win_user_w, win_user_h). MakeMessageSurface is the message
+    bar setup, moved out of Video_Sync.
+    When the window isn't maximized, the fitted scale is saved
+    to <system>.xscale and yscale (4 decimal places), so the
+    window opens at the picture's size next time.
+    A new xscale or yscale from the menu or command line, or a
+    different system, clears the dragged size (Video_Sync
+    compares with win_last_xscale and win_last_yscale).
+    Full screen is unchanged (aspect_int); going back to a
+    window restores the dragged size.
+    The software (non-OpenGL) driver keeps stock behaviour.
+
+  TESTED
+    Linux, Xvfb 2560x1600, Mesa llvmpipe, Queen of Queens on
+    the Toyota state:
+    window 1152x928 at the default scale; resized to 1600x700,
+    picture 869x700 at x 365 (borders 365 and 366); resized to
+    900x1000, picture 900x725 at y 137 (borders 137 and 138).
+    Width:height 1.2414 (288:232) at every size, with no
+    shader and with crt_guest.
+    crt_guest: full screen (1728x1392 on 2560x1600) and back
+    returns to the 900x1000 window with the same picture.
+    The size saved: pcfx.xscale and yscale 3.1250; started
+    again, the window opened at 900x725.
+    The Shift+F4 notice sits at the bottom of a 1600x700
+    window; the in-game menu draws across the window and
+    follows a resize while open; the game list fills a window
+    resized to 1000x650.
+    Replays of the four games as section 25.
+    Not tested: maximizing (no window manager here); Windows.
 
 ================================================================
 SETTINGS REFERENCE

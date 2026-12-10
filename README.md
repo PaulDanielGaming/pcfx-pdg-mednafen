@@ -295,6 +295,10 @@ The calibration was made with the picture 1440 pixels wide and 5 screen rows per
 
 `pcfx.stretch` now defaults to `aspect_int` (stock Mednafen: `aspect_mult2`): 4 rows per line at 1080p as before, 9 at 4K in place of 8, so the picture is 2088 pixels tall at 4K and every scanline is the same thickness at both. No other setting changes between 1080p and 4K. The mask (Guest `masksize`, Easymode `MASK_SIZE`) is drawn in screen pixels, so at 4K the same setting makes stripes half as wide as at 1080p. It now follows the picture's width: 1 up to 2159 pixels wide, 2 from 2160 (4K), and so on, keeping the stripes the same size on screen; a value set by hand is kept. At 4K with size 2 the flat-field difference is unchanged (within 0.03). CRT Beans sets its mask in triads per screen width and needs nothing.
 
+### Resizable window (December 2026)
+
+The window can be resized by dragging an edge or corner, or maximized. The picture keeps its shape (the `xscale`:`yscale` ratio) and is centred with black borders on the sides or at the top and bottom. Stock Mednafen's window can't be resized. The CRT presets redraw at the new size, and the mask size follows the picture's width as above. When the window isn't maximized, the picture's new size is saved to `pcfx.xscale` and `pcfx.yscale`, so the window opens at that size next time. Setting the window size in the menu or on the command line puts the window back to that scale. In a window the picture fills the window's height or width exactly, so the scale isn't a whole number; full screen keeps `aspect_int`. The game list's window can be resized too.
+
 Each preset also takes overrides from `pcfx.shader.<preset>.params`, for example `pcfx.shader.crt_easymode.params BRIGHT_BOOST=1.20,GAMMA_OUTPUT=1.80`. Names are the preset's own parameter names (listed in `shader_crt_data.inc`). A name the preset lacks, or a value that is not a number, is reported and skipped. An empty setting keeps the calibrated defaults.
 
 ### Requirements and fallback, CRT presets
@@ -734,6 +738,7 @@ pcfx.shader            none       default; or a CRT preset: crt_guest_ntsc, crt_
                                   crt_guest_hd, crt_easymode, crt_beans (section 3)
 pcfx.videoip           1          bilinear smoothing with no shader, default 1 in this build (section 3)
 pcfx.stretch           aspect_int full-screen scaling by whole numbers, default aspect_int in this build (section 3)
+pcfx.xscale, yscale    4          window size; also saved when the window is resized (section 3)
 pcfx.shader.crt_*.params          parameter overrides for that CRT preset, "name=value" pairs;
                                   empty (default) keeps the calibrated values (section 3)
 pcfx.hwcheck           off        hardware checks: off, report or strict (section 13)
@@ -818,6 +823,7 @@ mednafen/src/drivers/opengl.cpp, opengl.h
                                       framebuffer objects, OpenGL 3.0 entry points, CRT pass hook
                                       after the frame upload
 mednafen/src/drivers/video.cpp        CRT preset shader choices and names, PC-FX smoothing default, CRT parameter settings,
+                                      resizable window,
                                       menu drawing and the game list's window (section 12)
 mednafen/src/drivers/menu.cpp, menu.h built-in menu and game list (section 12)
 mednafen/src/drivers/imgui_gl.cpp, imgui_gl.h

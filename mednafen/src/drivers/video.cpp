@@ -507,6 +507,37 @@ static INLINE void MarkNeedBBClear(void)
  NeedClear = 15;
 }
 
+// The on-screen message bar, sized to the window.
+static void MakeMessageSurface(void)
+{
+ if(SMSurface)
+ {
+  delete SMSurface;
+  SMSurface = nullptr;
+ }
+
+ int xmu = std::max<int>(1, screen_w / 402);
+ int ymu = std::max<int>(1, screen_h / 288);
+
+ SMRect.h = 18 + 2;
+ SMRect.x = 0;
+ SMRect.y = 0;
+ SMRect.w = screen_w;
+
+ SMDRect.w = SMRect.w * xmu;
+ SMDRect.h = SMRect.h * ymu;
+ SMDRect.x = (screen_w - SMDRect.w) / 2;
+ SMDRect.y = screen_h - SMDRect.h;
+
+ if(SMDRect.x < 0)
+ {
+  SMRect.w += SMDRect.x * 2 / xmu;
+  SMDRect.w = SMRect.w * xmu;
+  SMDRect.x = 0;
+ }
+ SMSurface = new MDFN_Surface(NULL, SMRect.w, SMRect.h, SMRect.w, osd_pf);
+}
+
 static void SyncCleanup(void)
 {
  if(SMSurface)
@@ -603,18 +634,51 @@ bool Video_ErrorPopup(bool warning, const char* title, const char* text)
  return ret;
 }
 
+//
+// Resizable window.  Once the player resizes or maximizes the window, the
+// picture is fitted inside it at its own shape (the xscale:yscale ratio),
+// centred with black borders.  Changing the window scale setting puts the
+// window back to that scale.
+//
+static bool win_user_sized = false;
+static int win_user_w = 0, win_user_h = 0;
+static double win_last_xscale = 0, win_last_yscale = 0;
+static std::string win_snp;
+
 static void GenerateWindowedDestRect(void)
 {
  exs = video_settings.xscale;
  eys = video_settings.yscale;
 
- screen_dest_rect.x = 0;
- screen_dest_rect.y = 0;
- screen_dest_rect.w = floor(0.5 + VideoGI->nominal_width * exs);
- screen_dest_rect.h = floor(0.5 + VideoGI->nominal_height * eys);
+ double bw = VideoGI->nominal_width * exs;
+ double bh = VideoGI->nominal_height * eys;
 
  if(rotated == MDFN_ROTATE90 || rotated == MDFN_ROTATE270)
-  std::swap(screen_dest_rect.w, screen_dest_rect.h);
+  std::swap(bw, bh);
+
+ screen_dest_rect.x = 0;
+ screen_dest_rect.y = 0;
+ screen_dest_rect.w = floor(0.5 + bw);
+ screen_dest_rect.h = floor(0.5 + bh);
+
+ screen_w = screen_dest_rect.w;
+ screen_h = screen_dest_rect.h;
+
+ if(win_user_sized && win_user_w > 0 && win_user_h > 0)
+ {
+  const double f = std::min<double>(win_user_w / bw, win_user_h / bh);
+
+  exs *= f;
+  eys *= f;
+
+  screen_w = win_user_w;
+  screen_h = win_user_h;
+
+  screen_dest_rect.w = std::max<int32>(1, std::min<int32>(screen_w, floor(0.5 + bw * f)));
+  screen_dest_rect.h = std::max<int32>(1, std::min<int32>(screen_h, floor(0.5 + bh * f)));
+  screen_dest_rect.x = (screen_w - screen_dest_rect.w) / 2;
+  screen_dest_rect.y = (screen_h - screen_dest_rect.h) / 2;
+ }
 }
 
 static bool GenerateFullscreenDestRect(void)
@@ -918,18 +982,26 @@ void Video_Sync(MDFNGI *gi)
   }
  }
 
+ // A new window scale setting (from the menu or the command line) replaces
+ // a size the player dragged the window to.
+ if(video_settings.xscale != win_last_xscale || video_settings.yscale != win_last_yscale || win_snp != snp)
+ {
+  win_user_sized = false;
+  win_last_xscale = video_settings.xscale;
+  win_last_yscale = video_settings.yscale;
+  win_snp = snp;
+ }
+
  GenerateWindowedDestRect();
- screen_w = screen_dest_rect.w;
- screen_h = screen_dest_rect.h;
  //
  //
 
- if(screen_dest_rect.w > 16383 || screen_dest_rect.h > 16383)
-  throw MDFN_Error(0, _("Window size(%dx%d) is too large!"), screen_dest_rect.w, screen_dest_rect.h);
+ if(screen_w > 16383 || screen_h > 16383)
+  throw MDFN_Error(0, _("Window size(%dx%d) is too large!"), screen_w, screen_h);
 
  SDL_SetWindowFullscreen(window, 0);
  SDL_PumpEvents();
- SDL_SetWindowSize(window, screen_dest_rect.w, screen_dest_rect.h);
+ SDL_SetWindowSize(window, screen_w, screen_h);
  SDL_PumpEvents();
  SDL_SetWindowPosition(window, winpos_x, winpos_y);
  winpos_applied = true;
@@ -1288,28 +1360,7 @@ void Video_Sync(MDFNGI *gi)
  }
 #endif
 
- {
-  int xmu = std::max<int>(1, screen_w / 402);
-  int ymu = std::max<int>(1, screen_h / 288);
-
-  SMRect.h = 18 + 2;
-  SMRect.x = 0;
-  SMRect.y = 0;
-  SMRect.w = screen_w;
-
-  SMDRect.w = SMRect.w * xmu;
-  SMDRect.h = SMRect.h * ymu;
-  SMDRect.x = (screen_w - SMDRect.w) / 2;
-  SMDRect.y = screen_h - SMDRect.h;
-
-  if(SMDRect.x < 0)
-  {
-   SMRect.w += SMDRect.x * 2 / xmu;
-   SMDRect.w = SMRect.w * xmu;
-   SMDRect.x = 0;
-  }
-  SMSurface = new MDFN_Surface(NULL, SMRect.w, SMRect.h, SMRect.w, osd_pf);
- }
+ MakeMessageSurface();
 
  if(vdriver == VDRIVER_OPENGL)
  {
@@ -1350,11 +1401,14 @@ void Video_Init(void)
  {
   static const uint32 try_flags[2] =
   {
-   SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL,
-   SDL_WINDOW_HIDDEN
+   SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE,
+   SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE
   };
   window = SDL_CreateWindow("Mednafen", winpos_x, winpos_y, 64, 64, try_flags[i]);
  }
+
+ if(window)
+  SDL_SetWindowMinimumSize(window, 320, 240);
 
  if(!window)
   throw MDFN_Error(0, _("SDL_CreateWindow() failed: %s\n"), SDL_GetError());
@@ -1661,6 +1715,44 @@ void BlitScreen(MDFN_Surface *msurface, const MDFN_Rect *DisplayRect, const int3
   if(wflags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))
   {
    return;
+  }
+
+  // The player resized or maximized the window: fit the picture to it.
+  if(!video_settings.fullscreen && !(wflags & SDL_WINDOW_FULLSCREEN) && vdriver == VDRIVER_OPENGL && ogl_blitter)
+  {
+   int ww = 0, wh = 0;
+
+   SDL_GetWindowSize(window, &ww, &wh);
+
+   if(ww > 0 && wh > 0 && (ww != screen_w || wh != screen_h))
+   {
+    win_user_sized = true;
+    win_user_w = ww;
+    win_user_h = wh;
+
+    GenerateWindowedDestRect();
+    ogl_blitter->SetViewport(screen_w, screen_h);
+    MakeMessageSurface();
+    MarkNeedBBClear();
+
+    // Remember the picture's size for next time, unless maximized.
+    if(!(wflags & SDL_WINDOW_MAXIMIZED) && win_snp.size())
+    {
+     char tmp[64];
+
+     snprintf(tmp, sizeof(tmp), "%.4f", exs);
+     MDFNI_SetSetting(win_snp + "xscale", tmp);
+     snprintf(tmp, sizeof(tmp), "%.4f", eys);
+     MDFNI_SetSetting(win_snp + "yscale", tmp);
+
+     video_settings.xscale = MDFN_GetSettingF(win_snp + "xscale");
+     video_settings.yscale = MDFN_GetSettingF(win_snp + "yscale");
+     win_last_xscale = video_settings.xscale;
+     win_last_yscale = video_settings.yscale;
+
+     GenerateWindowedDestRect();
+    }
+   }
   }
  }
  //
