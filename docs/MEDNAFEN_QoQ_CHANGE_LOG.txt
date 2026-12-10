@@ -55,7 +55,8 @@ PC-FX PDG Mednafen : change log
   Shadoff. Section 8 has the details. Section 9 covers item 7,
   section 10 item 8, section 11 item 9 and section 12 item 10.
   Section 18 covers item 11, section 19 item 12.
-  Sections 15 to 17 and 25 to 28 cover item 5; section 15 also
+  Sections 15 to 17 and 25 to 28 cover item 5, section 29 the
+  Windows program; section 15 also
   covers the colour recalibration. RAVU (section 15) was
   removed on Dec 9 2026 (section 25).
 
@@ -1955,6 +1956,42 @@ PC-FX PDG Mednafen : change log
     with no shader, so it belongs to the base colour (section
     2); not traced further.
 
+
+----------------------------------------------------------------
+29. NO CONSOLE WINDOW ON WINDOWS (Dec 10 2026)
+----------------------------------------------------------------
+
+  SYMPTOM
+    Starting mednafen.exe on Windows opened a black console
+    window beside the game window.
+
+  CAUSE
+    Upstream builds a console program (configure.ac, Windows
+    branch: LIBS="-mconsole ..."). Windows opens a console for
+    it; drivers/main.cpp HandleConsoleMadness then sends output
+    to stdout.txt and stderr.txt and hides the console with
+    ShowWindow(GetConsoleWindow(), SW_HIDE). Where Windows
+    Terminal hosts console programs (the Windows 11 default),
+    GetConsoleWindow returns a stand-in window and the
+    terminal stays visible. Not confirmed on Paul's PC; the
+    window it shows is consistent with this.
+
+  CHANGE
+    configure.ac and configure: -mconsole -> -mwindows. The
+    program is a Windows GUI program (PE subsystem 2, was 3),
+    so Windows opens no console. Entry WinMainCRTStartup ->
+    main (SDL2main) -> SDL_main (Mednafen's main), as before.
+    HandleConsoleMadness finds no console and sends output to
+    stdout.txt and stderr.txt beside mednafen.exe, as before.
+    If those files cannot be written, it opens a console for
+    the output (upstream code, unchanged).
+
+  TESTED
+    Windows cross-build reconfigured and rebuilt (538 objects):
+    PE subsystem Windows GUI; WinMain, main and SDL_main
+    present; the package holds the same DLL and licences.
+    Wine 9.0 could not run in this workspace (it stops at
+    start-up), so the build has not been run on Windows here.
 ================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------

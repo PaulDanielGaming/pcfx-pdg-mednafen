@@ -757,7 +757,7 @@ if expr x"$host" : 'x.*-mingw*' > /dev/null; then
 	AC_DEFINE([WIN32], [1], [Define if we are compiling for Win32.])
 	AM_CONDITIONAL(WIN32, true)
 
-	LIBS="-mconsole -lws2_32 -ldxguid -lwinmm -ldinput $LIBS -lwinmm"
+	LIBS="-mwindows -lws2_32 -ldxguid -lwinmm -ldinput $LIBS -lwinmm"
 	CPPFLAGS="-D_LFS64_LARGEFILE=1 $CPPFLAGS"
 elif expr x"$host" : 'x.*djgpp' > /dev/null; then
        	AC_DEFINE([PSS_STYLE],[2], [Defines the filesystem path-separator type.])

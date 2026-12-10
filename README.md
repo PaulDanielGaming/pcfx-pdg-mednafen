@@ -817,6 +817,7 @@ A cfg written by a build before December 2026 holds `pcfx.chroma_gain 0.96`, `pc
 ## Files changed
 
 ```
+mednafen/configure.ac, configure      Windows: built as a windowed program, no console window
 mednafen/src/pcfx/king.cpp            colour matrix, gamma, KRAM write cost
 mednafen/src/pcfx/king.h              KRAM write cost
 mednafen/src/pcfx/pcfx.cpp            setting registrations
@@ -876,6 +877,8 @@ Section 12 also changes `king.cpp`, `king.h` and `pcfx.cpp` (colour settings app
 Everything else is stock. `shader_crt.inc` and `shader_crt_data.inc` are `#include`d into `shader.cpp` rather than compiled separately. The built-in menu adds source files, listed in `src/drivers/Makefile.am` and in the committed `src/drivers/Makefile.in`. The CI runs `configure` and `make` without `autoreconf` and builds from the committed `Makefile.in`, so a `Makefile.am` edit alone would be ignored.
 
 Build exactly as upstream: see `README_linux_compile.md`, `README_Windows_compile.md`, `README_macOS_compile.md`. `build_windows.sh` cross-compiles the Windows binary on Linux using the same Fedora container recipe the CI uses.
+
+On Windows the program is built as a windowed program (`-mwindows` in `configure.ac` and `configure`; upstream uses `-mconsole`), so no console window opens beside it. Upstream hides its console once started, which leaves it showing where Windows Terminal hosts console programs. Mednafen's messages go to `stdout.txt` and `stderr.txt` beside `mednafen.exe`, as upstream, and to the menu's Log page.
 
 ---
 
