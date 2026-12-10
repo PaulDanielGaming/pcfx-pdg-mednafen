@@ -392,7 +392,9 @@ void Video_MakeSettings(void)
   AddSystemSetting(sysname, "yscalefs", CSD_yscalefs, CSDE_xyscalefs, MDFNST_FLOAT, strdup(default_value), "0.01", "256", NULL, NULL, NULL, MDFNSF_FREE_DEFAULT);
 
   AddSystemSetting(sysname, "scanlines", CSD_scanlines, CSDE_scanlines, MDFNST_INT, "0", "-100", "100");
-  AddSystemSetting(sysname, "stretch", CSD_stretch, NULL, MDFNST_ENUM, "aspect_mult2", NULL, NULL, NULL, NULL, StretchMode_List);
+  // PC-FX: whole-number scaling, 4 screen rows per line at 1080p and 9 at 4K, so every scanline
+  // of a CRT preset is the same thickness (change log section 26).
+  AddSystemSetting(sysname, "stretch", CSD_stretch, NULL, MDFNST_ENUM, strcmp(sysname, "pcfx") ? "aspect_mult2" : "aspect_int", NULL, NULL, NULL, NULL, StretchMode_List);
   AddSystemSetting(sysname, "videoip", CSDvideo_settingsip, NULL, MDFNST_ENUM, default_videoip, NULL, NULL, NULL, NULL, VideoIP_List);
   AddSystemSetting(sysname, "special", CSD_special, CSDE_special, MDFNST_ENUM, "none", NULL, NULL, NULL, NULL, Special_List);
   AddSystemSetting(sysname, "shader", CSD_shader, CSDE_shader, MDFNST_ENUM, "none", NULL, NULL, NULL, NULL, Shader_List);

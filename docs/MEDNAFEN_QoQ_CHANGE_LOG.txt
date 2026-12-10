@@ -1761,7 +1761,7 @@ PC-FX PDG Mednafen : change log
     Whether it holds full screen at 1080p and 4K.
 
   SCALES MEASURED (232 lines, pcfx.slstart 4 to slend 235)
-    1080p  pcfx.stretch aspect_mult2 (default)   4 rows per line
+    1080p  pcfx.stretch aspect_mult2 (stock)     4 rows per line
            pcfx.stretch aspect                   4.655
     4K     pcfx.stretch aspect_mult2             8
            pcfx.stretch aspect_int               9
@@ -1778,6 +1778,12 @@ PC-FX PDG Mednafen : change log
     means of each line-high band): 0 at every whole number of
     rows per line; 1.1 to 1.5% at 4.655 and 0.4 to 0.6% at 9.31
     with scanlines on (uneven scanline thickness).
+
+  STRETCH
+    pcfx.stretch defaults to aspect_int (stock aspect_mult2):
+    4 rows per line at 1080p as before, 9 at 4K in place of 8.
+    Whole numbers at both, so the scanlines stay even.
+    drivers/video.cpp.
 
   MASK SIZE
     Guest masksize and Easymode MASK_SIZE are in screen
@@ -1800,6 +1806,10 @@ PC-FX PDG Mednafen : change log
     state, mask period 4 pixels with crt_guest and 6 with
     crt_easymode (size 2), 2 with masksize=1 set by hand, and 2
     at 1080p size; white level identical with sizes 1 and 2.
+    Full screen with the new default on a 1920x1080 and a
+    3840x2160 screen: picture 928 and 2088 pixels tall.
+    Replays of the four games as section 25 (Zenki run again on
+    its own after missing its start key).
     Not tested: a real 4K display; speed at 4K on a given
     graphics card.
 
@@ -1893,6 +1903,9 @@ SETTINGS REFERENCE
   pcfx.videoip           1          bilinear smoothing with no
                                     shader, default 1 (section 25;
                                     stock 0)
+  pcfx.stretch           aspect_int  full-screen scaling by whole
+                                    numbers (section 26; stock
+                                    aspect_mult2)
   pcfx.shader.crt_*.params   ""    overrides for that CRT preset,
                                     "name=value" pairs; empty keeps
                                     the calibrated defaults
