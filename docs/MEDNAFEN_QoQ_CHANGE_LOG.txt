@@ -1886,6 +1886,28 @@ PC-FX PDG Mednafen : change log
     the screen) gives 1986x1600. The picture fills the window
     at 1.241 every time; full screen and back keeps 1986x1600.
 
+  REVISED (Dec 11 2026, Windows)
+    On Windows the window could no longer be resized by
+    dragging (build 52ef294); the revision above was tested
+    only with scripted resizes under Xvfb, with no window
+    manager and no mouse drag. Windows runs an edge or corner
+    drag in its own message loop, and BlitScreen sees the new
+    size only after the button is released.
+    Windows now keeps the shape during the drag: an SDL
+    Windows message hook (SDL_SetWindowsMessageHook,
+    WinSizingHook in video.cpp) changes the WM_SIZING drag
+    rectangle. A side edge sets the height, the top or bottom
+    edge sets the width, a corner sets the height from the
+    width (top corners move the top edge). The aspect is the
+    picture's (nominal size x xscale:yscale), set each frame.
+    The BlitScreen snap (SDL_SetWindowSize after the drag) is
+    compiled only for other systems; on Windows the size the
+    drag ends at is used as it is. Maximized: letterboxed, as
+    before.
+    Linux: unchanged; the Xvfb test above gives the same sizes.
+    Windows: cross-built; not run here (Wine 9.0 aborts in
+    this workspace).
+
 ----------------------------------------------------------------
 28. CALIBRATION CHECKED IN THE EMULATOR; SCANLINES-OFF
     BRIGHTNESS TRIMMED (Dec 10 2026)

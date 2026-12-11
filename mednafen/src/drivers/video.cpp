@@ -636,15 +636,69 @@ bool Video_ErrorPopup(bool warning, const char* title, const char* text)
 
 //
 // Resizable window.  When the player resizes the window, the other side is
-// set to keep the picture's shape (the xscale:yscale ratio; BlitScreen).  A
+// set to keep the picture's shape (the xscale:yscale ratio): during the drag on
+// Windows (WinSizingHook), once the new size arrives elsewhere (BlitScreen).  A
 // maximized window keeps its size, with the picture centred and black
 // borders.  Changing the window scale setting puts the window back to that
 // scale.
 //
 static bool win_user_sized = false;
 static int win_user_w = 0, win_user_h = 0;
+#ifndef WIN32
 static int win_snap_from_w = 0, win_snap_from_h = 0;
+#endif
 static double win_last_xscale = 0, win_last_yscale = 0;
+
+#ifdef WIN32
+//
+// Windows: keep the window at the picture's shape while the player drags its edge or corner.
+// Windows runs the drag in its own message loop and Mednafen draws nothing until the button
+// is released, so the shape is set in WM_SIZING, where Windows lets the drag rectangle be
+// changed before it is applied.  A side edge sets the height, the top or bottom edge sets the
+// width, and a corner sets the height from the width.
+//
+static double win_drag_aspect = 0;	// picture width / height, set each frame by BlitScreen
+
+static void SDLCALL WinSizingHook(void* userdata, void* hWnd, unsigned int message, Uint64 wParam, Sint64 lParam)
+{
+ if(message != WM_SIZING || win_drag_aspect <= 0 || !lParam)
+  return;
+
+ RECT* r = (RECT*)(uintptr_t)lParam;
+ RECT wr, cr;
+
+ if(!GetWindowRect((HWND)hWnd, &wr) || !GetClientRect((HWND)hWnd, &cr))
+  return;
+
+ const int bw = (wr.right - wr.left) - (cr.right - cr.left);	// frame width, both sides
+ const int bh = (wr.bottom - wr.top) - (cr.bottom - cr.top);	// title bar and frame height
+ const int cw = (r->right - r->left) - bw;
+ const int ch = (r->bottom - r->top) - bh;
+
+ if(cw <= 0 || ch <= 0)
+  return;
+
+ switch(wParam)
+ {
+  case WMSZ_TOP:
+  case WMSZ_BOTTOM:
+	r->right = r->left + (int)floor(0.5 + ch * win_drag_aspect) + bw;
+	break;
+
+  case WMSZ_LEFT:
+  case WMSZ_RIGHT:
+  case WMSZ_BOTTOMLEFT:
+  case WMSZ_BOTTOMRIGHT:
+	r->bottom = r->top + (int)floor(0.5 + cw / win_drag_aspect) + bh;
+	break;
+
+  case WMSZ_TOPLEFT:
+  case WMSZ_TOPRIGHT:
+	r->top = r->bottom - (int)floor(0.5 + cw / win_drag_aspect) - bh;
+	break;
+ }
+}
+#endif
 static std::string win_snp;
 
 //
@@ -1506,7 +1560,12 @@ void Video_Init(void)
  }
 
  if(window)
+ {
   SDL_SetWindowMinimumSize(window, 160, 120);
+#ifdef WIN32
+  SDL_SetWindowsMessageHook(WinSizingHook, NULL);
+#endif
+ }
 
  if(!window)
   throw MDFN_Error(0, _("SDL_CreateWindow() failed: %s\n"), SDL_GetError());
@@ -1815,6 +1874,18 @@ void BlitScreen(MDFN_Surface *msurface, const MDFN_Rect *DisplayRect, const int3
    return;
   }
 
+#ifdef WIN32
+  {
+   double bw = VideoGI->nominal_width * video_settings.xscale;
+   double bh = VideoGI->nominal_height * video_settings.yscale;
+
+   if(rotated == MDFN_ROTATE90 || rotated == MDFN_ROTATE270)
+    std::swap(bw, bh);
+
+   win_drag_aspect = (bh > 0) ? bw / bh : 0;
+  }
+#endif
+
   // The player resized or maximized the window: fit the picture to it.
   if(!video_settings.fullscreen && !(wflags & SDL_WINDOW_FULLSCREEN) && vdriver == VDRIVER_OPENGL && ogl_blitter)
   {
@@ -1829,8 +1900,11 @@ void BlitScreen(MDFN_Surface *msurface, const MDFN_Rect *DisplayRect, const int3
     // changed most and set the other to match, within the screen.  A
     // maximized window keeps its size and the picture is centred in it.
     // If the window manager doesn't take the new size, the size it keeps
-    // is used as it is (win_snap_from), so the two never fight.
+    // is used as it is (win_snap_from), so the two never fight.  On Windows
+    // the drag itself keeps the shape (WinSizingHook), so the size the
+    // player let go at is used as it is.
     //
+#ifndef WIN32
     if(!(wflags & SDL_WINDOW_MAXIMIZED) && !(ww == win_snap_from_w && wh == win_snap_from_h))
     {
      double bw = VideoGI->nominal_width * video_settings.xscale;
@@ -1888,6 +1962,7 @@ void BlitScreen(MDFN_Surface *msurface, const MDFN_Rect *DisplayRect, const int3
      else
       win_snap_from_w = win_snap_from_h = 0;
     }
+#endif
 
     win_user_sized = true;
     win_user_w = ww;
