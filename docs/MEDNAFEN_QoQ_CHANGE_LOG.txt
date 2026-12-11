@@ -56,7 +56,8 @@ PC-FX PDG Mednafen : change log
   section 10 item 8, section 11 item 9 and section 12 item 10.
   Section 18 covers item 11, section 19 item 12.
   Sections 15 to 17 and 25 to 28 cover item 5, section 29 the
-  Windows program; section 15 also
+  Windows program, section 30 the capture decoding and test
+  disc T1; section 15 also
   covers the colour recalibration. RAVU (section 15) was
   removed on Dec 9 2026 (section 25).
 
@@ -1992,6 +1993,52 @@ PC-FX PDG Mednafen : change log
     present; the package holds the same DLL and licences.
     Wine 9.0 could not run in this workspace (it stops at
     start-up), so the build has not been run on Windows here.
+
+----------------------------------------------------------------
+30. CAPTURE DECODING; TEST DISC T1 (Dec 10 2026)
+----------------------------------------------------------------
+
+  CAPTURE DECODING
+    2026-11-02_22-01-35.mkv: color_space, color_transfer and
+    color_primaries bt709. The calibration scripts (cal/hw.py,
+    cal/bench.py) decoded it with the BT.601 matrix.
+    Same levels (black 30, white 214, chroma 255/224), BT.709:
+      content             as 601  as 709  709 fit (gain, gamma)
+      intro + select       3.81    3.39   3.28 (0.94, 0.99)
+      title screen         7.78    3.19   1.00 (1.12, 1.09)
+      BIOS screen          5.08    4.65   4.22 (0.80, 1.00)
+      QoQ menu (bench)     6.93    4.63
+    (mean dE, Lab, 16-level luma bands weighted equally; QoQ
+    menu: the 2,462 flat patches of the CRT checks, unweighted.)
+    Defaults unchanged (chroma_gain 0.93, gamma 0.96): the
+    video fit gains 0.11.
+    Near-grey patches, emulator minus capture, as 709: intro
+    a* +1.05 b* -1.11; Wrestler Select +0.30 -0.68; title
+    +0.04 -0.04; BIOS +4.59 -3.94. Not traced; T1 page 2.
+    Section 28's in-emulator table rescored as 709 (README
+    section 3); 1.2 to 2.9 lower in every state; on and off
+    stay matched.
+
+  TEST DISC T1 (tools/testdisc_t1)
+    Program: src/main.c, libpcfx (KING, TETSU, VDC, BIOS
+    font), 16 KB; disc t1_cd.bin/cue, MODE1/2048, 300
+    sectors, md5 aa9286f3cb2ed0398162b8eaac98e526.
+    Frames: tools/mkframes.py with tools/rbenc.py (RAINBOW
+    strips of flat 16x16 blocks, DC only, codes inverted from
+    rainbow_dcy/dcuv/acy/acuv.inc; quantisation 2, so DC d
+    gives 128 + d; 4 zero bytes at the end of each strip
+    inside its size; strips even).
+    KRAM: RAINBOW frames in bank A; BG0 text (16 colours,
+    0x30000) and BG1 bars (256 colours, 0x20000) in bank B,
+    microprogram slots 8-13 as the GhostWing FX D2 player.
+    Pages: VRAM READ, COLOUR, END GAP, BACKDROP
+    (README_T1.txt).
+    Mednafen (Linux, menu19 build): VRAM READ every row NEW
+    5/5; EARLY VRAM READ logged 1 to 14 clocks early. COLOUR
+    halves identical to the level (gamma 1, chroma 1). END
+    GAP: NO END GAP for 0 only; strict leaves the last strip
+    out for 0, magenta shows. BACKDROP magenta.
+    Not run on the console yet.
 ================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------

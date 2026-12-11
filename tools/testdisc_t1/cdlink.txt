@@ -1,0 +1,7 @@
+binary ./out.bin
+name PC-FX PDG TEST DISC T1
+maker Paul Daniel
+makerid PDG
+date 20261210
+country 1
+version 256

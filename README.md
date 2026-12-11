@@ -181,6 +181,16 @@ Hue agrees within 1.1 degrees. The defaults are chroma_gain 0.93 and gamma 0.96,
 
 Limits: the chroma figure assumes the capture card's saturation control was at its default. If the card's chroma gain followed its luma gain instead, the fit gives 1.09. The title screen's menu graphics sit about 10 luma levels from the capture, which neither setting changes.
 
+**Capture decoding (December 10).** The capture file is tagged BT.709 (`color_space=bt709`), and the comparisons above decoded it as BT.601. Decoded as BT.709, with the same levels (black 30, white 214, chroma 255/224), the build's picture comes closer to the capture everywhere, mean ΔE in L*a*b* with each 16-level luma band weighted equally:
+
+| content | as BT.601 | as BT.709 | fit as BT.709 (chroma_gain, gamma) |
+|---|---|---|---|
+| Disc A intro and Wrestler Select (video) | 3.81 | 3.39 | 3.28 (0.94, 0.99) |
+| title screen | 7.78 | 3.19 | 1.00 (1.12, 1.09) |
+| BIOS screen | 5.08 | 4.65 | 4.22 (0.80, 1.00) |
+
+For video, the fit moves by 0.01 in chroma_gain and 0.03 in gamma and gains 0.11, so the defaults stay at 0.93 and 0.96. The title and BIOS screens (KING graphics) pull in opposite directions, and on the BIOS and Queen of Queens menu screens greys stay about a* +3, b* -3 from the capture, which the video does not show (a* +1.1, b* -1.1 on near-grey patches of the intro). Whether that comes from the console or the capture chain is not settled by this capture; test disc T1 (`tools/testdisc_t1`) shows the same colours from the palette and from RAINBOW side by side for that.
+
 ### Verify it yourself
 
 Open `king.cpp`, find `RebuildUVLUT`, read the four coefficients, and compare them to any reference for analog YUV versus BT.601 YCbCr. That's a thirty-second check. The round-trip test is a dozen lines in any language.
@@ -286,19 +296,19 @@ The values above assume scanline gaps taking away light. With the scanlines off,
 
 Checked on the final build with the stair-step test above, through the Scanlines switch on every preset, and on the menu's Colour page and All calibrated button (change log section 25).
 
-**Checked in the emulator (December 10).** Every state was grabbed from the running build at the calibration scale (5.625 x 5 per PC-FX pixel) on the same Queen of Queens screen and scored against the hardware capture, with the mean lightness difference (L*, emulator minus capture) over the 2,462 patches:
+**Checked in the emulator (December 10).** Every state was grabbed from the running build at the calibration scale (5.625 x 5 per PC-FX pixel) on the same Queen of Queens screen and scored against the hardware capture decoded as BT.709 (section 2), with the mean lightness difference (L*, emulator minus capture) over the 2,462 patches:
 
 | state | against the capture | L* |
 |---|---|---|
-| no shader, no scanlines | 6.9 | -2.3 |
-| `crt_guest_ntsc` on / off | 7.9 / 7.8 | +0.2 / +0.2 |
-| `crt_guest` on / off | 7.3 / 7.7 | -0.3 / -0.3 |
-| `crt_guest_hd` on / off | 7.6 / 7.5 | -0.5 / -0.6 |
-| `crt_easymode` on / off | 7.7 / 7.3 | +0.2 / +0.2 |
-| `crt_beans` | 7.5 | -3.8 |
-| no shader, Mednafen's scanlines at 30% | 13.7 | -8.2 |
+| no shader, no scanlines | 4.6 | -2.2 |
+| `crt_guest_ntsc` on / off | 5.1 / 5.0 | +0.3 / +0.4 |
+| `crt_guest` on / off | 4.7 / 4.9 | -0.2 / -0.2 |
+| `crt_guest_hd` on / off | 4.8 / 4.7 | -0.4 / -0.5 |
+| `crt_easymode` on / off | 5.2 / 5.2 | +0.3 / +0.3 |
+| `crt_beans` | 6.3 | -3.7 |
+| no shader, Mednafen's scanlines at 30% | 11.3 | -8.1 |
 
-The CRT presets' output in the emulator matches the offline renders the calibration was fitted on (mean difference 0.02 of 255 or less). Every state, with or without scanlines, shares the same colour offset from the capture (a* +2.2 to +3.0, b* -2.5 to -3.3), so it comes from the base colour of section 2, not from the scanline settings. Mednafen's own scanlines darken half of each line in the 8-bit picture, so white cannot be given back: with `pcfx.gamma` from 0.90 to 1.45 the score stays between 13.3 (at 1.0) and 18.6, and 1.064 scores 13.7. `crt_beans` has no brightness control (above).
+Decoded as BT.601, as first measured, every figure was 1.2 to 2.9 higher. The CRT presets' output in the emulator matches the offline renders the calibration was fitted on (mean difference 0.02 of 255 or less). Every state, with or without scanlines, shares the same colour offset from the capture on this screen (a* +2.5 to +3.3, b* -2.5 to -3.3), so it does not come from the scanline settings (section 2, capture decoding). Mednafen's own scanlines darken half of each line in the 8-bit picture, so white cannot be given back: with `pcfx.gamma` from 0.90 to 1.45 the score (capture as BT.601) stays between 13.3 (at 1.0) and 18.6, and 1.064 scores 13.7. `crt_beans` has no brightness control (above).
 
 ### 1080p and 4K (December 2026)
 
@@ -740,6 +750,15 @@ What the console shows in place of a lost strip is taken from the captures (blac
 
 Not yet checked against the console: what an early VRR read returns, and the console's minimum gap after a transfer's last strip between 1 and 16 bytes (1 is shown to work by Hudson's discs).
 
+**Test disc T1** (`tools/testdisc_t1`, December 2026) measures both on the console, with every result on screen for a 60 fps capture (`README_T1.txt` there):
+
+- **VRAM READ:** VRR read 0 to 48 NOPs after MARR is set, in vertical blanking with the VDC background off and on raster line 118 (active display) with it on, five runs each. It shows the word read and whether it is the word asked for.
+- **COLOUR:** 16 colours drawn from the palette (KING BG1) and from a RAINBOW frame with the same Y, U and V, one above the other (section 2).
+- **END GAP:** two RAINBOW frames in turn, each followed by 0 to 16 zero bytes and then the next frame, as in a packed film, with the backdrop magenta.
+- **BACKDROP:** the colour shown where no layer is drawn.
+
+In Mednafen every VRAM READ row reads the word asked for, and the short delays are logged as 1 to 14 CPU clocks early. The two colour halves are identical. NO END GAP fires for a gap of 0 only, and strict mode leaves that frame's last strip out, showing the backdrop. The RAINBOW frames come from `tools/rbenc.py`, a strip encoder for flat 16x16 blocks built on the Huffman tables of `rainbow_*.inc`.
+
 ---
 
 ## Settings
@@ -861,6 +880,7 @@ mednafen/src/drivers/Makefile.am, Makefile.in
                                       menu and Dear ImGui sources
 tools/gencrt.py                       generates shader_crt_data.inc from libretro slang presets
 tools/gencrtdesc.py                   generates shader_crt_desc.inc (parameter names and ranges for the menu)
+tools/testdisc_t1/                    console test disc T1 (section 13)
 mednafen/src/pcfx/hwcheck.h           hardware checks (section 13)
 ```
 
