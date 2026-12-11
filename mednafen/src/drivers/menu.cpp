@@ -2705,10 +2705,11 @@ static void PageDiagnostics(void)
   { "STRIP CORRUPT", "A movie strip's data loses its place or runs short.", "A thin seam, and the strip skips (Queen of Queens).", "Re-encode the frame; check its data reaches memory whole.", "Report only" },
   { "STRIP MISSING", "A movie strip is missing partway through a frame.", "The rest of the frame is not shown (Queen of Queens).", "Re-encode the frame; check its data reaches memory whole.", "Report only" },
   { "FRAME NOT LOADED", "A movie frame is shown before the disc has finished loading it into video memory.", "Not confirmed yet.  The strip would show part new and part old data.  GhostWing FX R40: the first frame of Mission 2's film.", "Read further ahead; show a frame only once its read has finished.", "Report only" },
+  { "STRIP SPACING", "No zero byte between two strips of a movie frame.", "Test disc T1's frames, with none, did not show at all.  On Hudson's discs, all but 8 of about 700,000 gaps between film strips are 8 zero bytes.", "Leave 8 zero bytes after every strip, as Hudson's discs do.", "Report only" },
   { "ROTATION UNDER 8 SLOTS", "A rotated BG0 has fewer than all 8 fetch slots of its video memory bank.", "The rotated layer is not drawn at all (GhostWing FX giant test).", "Give the rotated layer all 8 slots of its bank.", "Layer not drawn" },
   { "LARGE STRIP", "Information: a movie strip over 2,844 bytes, the largest on Far East of Eden.", "Battle Heat and Zenki have strips up to 3,256 bytes that play cleanly.", "None needed.", "Log only" },
   { "MOVIE NOT READY", "Information: no movie data at the start of a frame.", "Hudson's discs do this as a movie starts.", "None needed if only at a movie's start.", "Log only" },
-  { "EARLY VRAM READ", "Information: a video memory read a few clocks before the word is ready.", "Zenki FX patch r7 read wrong data.  Hudson's Zenki reads up to 8 clocks early and plays cleanly.", "Wait longer between setting the address and reading.", "Log only" },
+  { "EARLY VRAM READ", "Information: a video memory read more than 14 clocks before the word is ready.", "Test disc T1 read the right word with no wait after setting the address, up to 14 clocks early.", "Select VRR after writing MARR, then read.", "Log only" },
   { "LONG DISC WAIT", "Information: a disc read that waits 2 seconds or more.", "Hudson's discs wait this long after an idle too.", "None needed unless the game stalls there.", "Log only" },
  };
 

@@ -727,7 +727,8 @@ On closing a game, Mednafen prints the count of each check that fired and the lo
 | ROTATION UNDER 8 SLOTS | A rotated KING BG0 shown without all eight fetch slots of its KRAM bank | GhostWing FX giant test disc 3: the console drew the rotated plane in passes A and D (eight slots) and nothing of it in passes B, C and E (four, four and two). Mednafen drew it in all five. | Give the rotated BG0 all eight fetch slots of its bank. | Layer not drawn |
 | LARGE STRIP | Information: a strip over 2,844 bytes, the largest on Far East of Eden (log only) | Battle Heat (up to 3,256 bytes) and Zenki FX (up to 3,062) play cleanly. | None needed. | Log only |
 | MOVIE NOT READY | Information: no strip header at the start of a movie frame (log only) | Hudson's discs start movie transfers before the data is in KRAM. | None needed if it happens only as a movie starts. | Log only |
-| EARLY VRAM READ | Information: a HuC6270 VRR read before the word set by MARR is ready (log only) | Zenki FX patch r7: character select names stayed Japanese on the console. Hudson's Zenki reads up to 8 clocks early and plays cleanly; the failing margin is not measured. | Wait longer between setting MARR and reading VRR. | Log only |
+| STRIP SPACING | No zero byte between two strips of a movie frame, reported once a frame. A strip that ends at the end of a KRAM half is not checked (Queen of Queens refills the start of the half first) | Test disc T1: its frames left none, and no movie frame of T1 showed on the console (the previous picture stayed); Mednafen showed them all. On Hudson's Queen of Queens, Far East of Eden, Battle Heat and Zenki FX discs, all but 8 of about 700,000 gaps between film strips are exactly 8 zero bytes (disc scan); Far East of Eden also has frames in memory with 1 zero byte after a 32-byte first strip, and plays cleanly. T1's frames also used flat quantization tables, so the spacing is not isolated as the cause. | Leave 8 zero bytes after every strip, as Hudson's discs do. | Report only |
+| EARLY VRAM READ | Information: a HuC6270 VRR read more than 14 clocks before the word set by MARR is ready (log only) | Test disc T1: MARR write, VRR select and VRR read with no NOP between returned the word asked for in every run on the console, in vertical blanking and on line 118; those reads come 1 to 14 clocks early here. Zenki FX patch r7 (character select names stayed Japanese) therefore had another cause, not found. | Select VRR after writing MARR, then read. | Log only |
 | LONG DISC WAIT | Information: a disc read that waits 2 s or more under the drive timing of sections 7 and 10 (log only) | A timeline of long waits to set against a console capture. Hudson's discs wait this long after an idle. | None needed unless the game stalls or loses sync there. | Log only |
 
 **The log.** Each line gives the frame, the tag, what happened and, in brackets, the technical details. The first time a check fires, the two lines under it give what the console does and how to fix it. Example:
@@ -745,10 +746,11 @@ What the console shows in place of a lost strip is taken from the captures (blac
 - GhostWing FX giant test disc 3: report mode flagged ROTATION UNDER 8 SLOTS in passes B, C and E only. Strict mode drew no giant in B, C and E, with the test card still shown, and drew it in A and D, as the console capture shows.
 - Far East of Eden patch r5: STRIP MISALIGNED through the opening name banners; strict mode showed black bars across those frames, as on the console. Patch r7: nothing but NO DATA.
 - A copy of giant test disc 3 with a non-zero byte after the last strip of every tenth movie frame (2,866 frames, since no r35 disc is kept): NO END GAP fired; strict mode blanked the film's bottom strip in those frames, the console's r33 to r35 symptom.
+- STRIP SPACING and the EARLY VRAM READ limit (11 December 2026): T1 fires STRIP SPACING on every movie page and no EARLY VRAM READ. The four Hudson replays: STRIP SPACING only on Queen of Queens' four STRIP CORRUPT frames, and no EARLY VRAM READ on Zenki FX; the other counts as before.
 
 **GhostWing FX Mission 2** (Linux, 8 December 2026). The console showed the film's bottom strip flashing black in R40's Mission 2, and Mednafen showed nothing wrong. Report mode found it. On Mission 2 diagnostic disc A (R40's film as built), NO END GAP fired in Mission 2. The flagged frames in memory matched the disc byte for byte, at file frames 7,254 and 7,266. The cause is the r36 fix (tools/refit.py), which re-encodes frames that fill their slot but goes by the film header's frame count. Mission 2's header counts the 7,200 frames played, while the disc holds 14,400, a high and a low take for each round. So 162 frames of R40's Mission 2 (127 of R41c's) still end with no zero byte. FRAME NOT LOADED fired once at the film's start in five of eight runs; whether the read is late depends on its timing.
 
-Not yet checked against the console: what an early VRR read returns, and the console's minimum gap after a transfer's last strip between 1 and 16 bytes (1 is shown to work by Hudson's discs).
+Not measured on the console: the smallest gap that works after a frame's last strip (somewhere from 1 to 16 bytes) and after the other strips (somewhere from 1 to 8 bytes). Hudson's discs show 1 zero byte working in both places, so both checks flag only none.
 
 **Test disc T1** (`tools/testdisc_t1`, December 2026) measures both on the console, and more, with every result on screen for a 60 fps capture. It runs three cycles of about 2.5 minutes, then shows "TURN OFF THE CONSOLE" (`README_T1.txt` there):
 
@@ -763,6 +765,19 @@ Not yet checked against the console: what an early VRR read returns, and the con
 - **PALETTE:** a palette entry changed in vertical blanking and at raster lines 100 and 160.
 
 What Mednafen shows on every page, in report and strict mode, is in `T1_in_Mednafen.txt` there. The RAINBOW frames come from `tools/rbenc.py`, a strip encoder for flat 16x16 blocks built on the Huffman tables of `rainbow_*.inc`.
+
+**Console results** (capture 2026-12-11, 60 fps, three cycles; `T1_on_console.txt` there):
+
+| Page | Console |
+|---|---|
+| VRAM READ | The word asked for in every run, at every NOP count from 0, in blanking and on line 118, in all three cycles. |
+| VRAM WRITES | No word wrong at any spacing, in blanking or on line 118. |
+| PALETTE | The changes take effect on the same lines as in Mednafen, within half a line. |
+| BACKDROP | Palette entry 0 (magenta), as in Mednafen. |
+| COLOUR BARS, COLOUR GRID (palette) | Captured; see below. |
+| COLOUR BARS (movie), END GAP, STRIP FAULTS, STRIP LIMIT, COLOUR GRID (movie) | No T1 movie frame showed, with one exception: the colour bars page kept the BIOS logo in the RAINBOW half, and the other pages showed the magenta backdrop. The exception is the strip fault with strip 8's header removed, which showed two strips of its checker pattern (capture rows 107 to 137 and 325 to 357) and nothing else. T1's strips have no zero byte between them, where Hudson's films have 8 (STRIP SPACING above). These pages give no measurement. |
+
+Palette colour, 240 patches of the colour grid (Y 128, every U, V 0 to 7 and 9 to 15), capture decoded as BT.709 at section 2's levels: mean ΔE 4.05 against Mednafen at the default calibration; 5.86 for V 0 to 7 (Mednafen darker by L* 3.2, a* +3.7, b* −3.0) and 1.98 for V 9 to 15. The palette's grey bars are neutral in the capture (Cb and Cr 127.4 to 128.0). Expanding the palette's 4-bit U and V as n × 16, as Mednafen does, fits the console; n × 16 + 8 and n × 17 give ΔE 12.2 and 11.8. The remaining difference is not traced to the console or the capture device.
 
 ---
 

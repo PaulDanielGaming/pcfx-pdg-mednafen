@@ -1,0 +1,69 @@
+TEST DISC T1 ON THE CONSOLE
+Capture: 2026-12-11_00-58-40.mkv, 720x480, 60 fps, 539 s, BT.709,
+power-on to "TURN OFF THE CONSOLE.", three cycles.
+Mednafen's results for comparison: T1_in_Mednafen.txt.
+
+1  VRAM READ
+   Console   The word asked for (NEW) in 5 of 5 runs at every NOP count
+             (0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48), column A
+             (vertical blanking, VDC background off) and column B
+             (raster line 118, background on), cycles 1, 2 and 3.
+   Mednafen  The same. These reads come 1 to 14 CPU clocks early at
+             pcfx.vdc_read_pace 20.
+
+2  COLOUR BARS
+   Console   Top half (KING palette): the 8 greys and 8 colours shown.
+             Bottom half (RAINBOW): no T1 frame shown; the BIOS logo
+             stayed in the RAINBOW layer.
+   Mednafen  Both halves shown, identical.
+
+3  END GAP
+   Console   No T1 frame shown at any gap (0 to 16); magenta backdrop.
+   Mednafen  Frames shown; NO END GAP at 0.
+
+4  STRIP FAULTS
+   Console   Odd strip, bad data, short, size 1,000 to 6,000: nothing
+             shown, magenta backdrop. Strip 8 header missing: two strips
+             of the checker pattern shown (capture rows 107 to 137 and
+             325 to 357), nothing else.
+   Mednafen  Frames shown, with the checks listed in T1_in_Mednafen.txt.
+
+5  STRIP LIMIT
+   Console   Nothing shown, magenta backdrop.
+   Mednafen  All strips shown.
+
+6  BACKDROP
+   Console   Magenta (palette entry 0).
+   Mednafen  The same.
+
+7  COLOUR GRID
+   Console   Palette pages A and B shown; movie pages nothing.
+   Mednafen  All four shown; palette and movie identical.
+   Palette colour, 240 patches (Y 128, U 0-15, V 0-7 and 9-15; the
+   V 8 row lies under the title and is left out), capture decoded as
+   BT.709 at black 30, white 214, chroma 255/224, Mednafen at
+   pcfx.chroma_gain 0.93, pcfx.gamma 0.96:
+     all          mean dE 4.05, median 3.99, max 10.71
+     V 0-7        dE 5.86; Mednafen minus console L* -3.18, a* +3.65,
+                  b* -3.04
+     V 9-15       dE 1.98; L* +0.19, a* +0.38, b* -0.95
+   U and V expansion: n x 16 (Mednafen) 4.05; n x 16 + 8 12.20;
+   n x 17 11.81.
+   Grey bars in the capture: Cb 127.4 to 127.6, Cr 127.3 to 128.0.
+
+8  VRAM WRITES
+   Console   0 of 320 words wrong at 0, 1, 2, 4 and 8 NOPs, columns A
+             and B.
+   Mednafen  The same.
+
+9  PALETTE MID-PICTURE
+   Console   Blue band 37.9 lines, green band 59.9 lines, then red.
+   Mednafen  Blue 37.75 lines, green 60 lines, then red.
+
+MOVIE FRAMES
+   T1's strips follow each other with no zero byte between them (4 zero
+   bytes inside each strip's size). On Hudson's Queen of Queens Disc A,
+   Far East of Eden, Battle Heat and Zenki FX discs, all but 8 of about
+   700,000 gaps between film strips are exactly 8 zero bytes after the
+   strip's size. T1's first strips also carry flat quantization tables
+   (2). Which difference stops the console showing them is not isolated.

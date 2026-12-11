@@ -586,6 +586,7 @@ void RAINBOW_SwapBuffers(void)
 static uint32 hw_strip;			// strip number within the current transfer
 static uint32 hw_xfer_start;		// KRAM byte position the current transfer starts at
 static bool hw_race_reported;		// HWC_DECODE_RACE reported for the current transfer
+static bool hw_spacing_reported;	// HWC_STRIP_SPACING reported for the current transfer
 static const int32 HW_BIG_STRIP = 2844;	// largest strip size field on Hudson's Far East of Eden disc (all 38,187 frames)
 
 void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
@@ -614,6 +615,7 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
     hw_xfer_start = KING_RB_ReadPos();
     KING_HWTransferStart(hw_xfer_start);
     hw_race_reported = false;
+    hw_spacing_reported = false;
    }
 
    if(GarbageData)
@@ -717,6 +719,22 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
     {
      HWCheck_Report(HWC_STRIP_TAIL, "the movie frame's last strip (strip %u) has no zero byte after it [ends at video memory byte 0x%05x, next byte %02x]", (unsigned)hw_strip + 1, (unsigned)((hw_hdr_pos + 2 + hw_size) & 0x7FFFF), KING_RB_Peek(hw_hdr_pos, 2 + hw_size));
      hw_blank |= HWCheck_Strict();
+    }
+
+    // No zero byte between this strip and the next.
+    // On Hudson's Queen of Queens, Far East of Eden, Battle Heat and Zenki FX discs, all but 8 of
+    // about 700,000 gaps between film strips are exactly 8 zero bytes (disc scan, 2026-12-11); Far
+    // East of Eden also shows frames in KRAM with a 32-byte first strip followed by 1 zero byte, and
+    // plays cleanly.  Test disc T1 (console capture 2026-12-11) left none: no movie frame of T1
+    // showed on the console (the previous picture stayed), Mednafen showed them all.  T1's frames
+    // also used flat quantization tables, so the spacing is not isolated as the cause; strict mode
+    // does not change the picture.  A strip that ends at the end of the KRAM half is not checked:
+    // the bytes after it are the start of the half, which Queen of Queens has already refilled with
+    // the next data there.  Reported once a transfer.
+    if(!LastBlock && !hw_spacing_reported && ((hw_hdr_pos + 2 + hw_size) & 0x3FFFF) && KING_RB_Peek(hw_hdr_pos, 2 + hw_size))
+    {
+     hw_spacing_reported = true;
+     HWCheck_Report(HWC_STRIP_SPACING, "strip %u of the movie frame is followed straight by other data, with no zero byte before the next strip [ends at video memory byte 0x%05x, next byte %02x]", (unsigned)hw_strip + 1, (unsigned)((hw_hdr_pos + 2 + hw_size) & 0x7FFFF), KING_RB_Peek(hw_hdr_pos, 2 + hw_size));
     }
 
     // The SCSI DMA still has to write part of this transfer, up to the end of this strip: the

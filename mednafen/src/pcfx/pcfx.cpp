@@ -178,14 +178,17 @@ static const struct
    "the console does not draw the rotated layer at all (GhostWing FX giant test).",
    "give the rotated BG0 all 8 fetch slots of its video memory bank." },
  { "EARLY VRAM READ", false,
-   "information only: Zenki FX patch r7 read wrong data on the console; Hudson's Zenki reads up to 8 clocks early and plays cleanly.",
-   "wait longer between setting the read address and reading." },
+   "information only: test disc T1 read the right word on the console in every run with no wait at all after MARR (up to 14 clocks early here), in blanking and during the picture.  A read can only come earlier than that by leaving out the register select.",
+   "select VRR after writing MARR, then read." },
  { "LONG DISC WAIT", false,
    "information only: a timing reference to set against a console capture.",
    "none needed, unless the game stalls or loses sync here." },
  { "FRAME NOT LOADED", true,
    "not yet confirmed on the console; the strip would show partly new and partly old data, or nothing.",
    "keep the disc reads further ahead of the movie, and show a frame only once its read has finished." },
+ { "STRIP SPACING", true,
+   "test disc T1's movie frames, with no zero byte between strips, did not show at all on the console; on Hudson's Queen of Queens, Far East of Eden, Battle Heat and Zenki FX discs, all but 8 of about 700,000 gaps between film strips are 8 zero bytes.",
+   "leave 8 zero bytes after every strip of a frame, as Hudson's discs do." },
 };
 
 static const char* HWCheck_ModeName(void)
@@ -294,10 +297,17 @@ void HWCheck_Report(unsigned rule, const char* format, ...)
 // select names stayed Japanese), while Mednafen held the CPU until the word was ready and returned
 // it.  What the console returns for an early read is not measured, so strict mode does not change it.
 // Information only (log, no tag): Hudson's Zenki FX reads 4 and 8 clocks early in its first 40 s and
-// plays cleanly on the console; how early a read must be to fail is not measured.
+// plays cleanly on the console.
+// Test disc T1 (console capture 2026-12-11): MARR write, VRR select and VRR read with 0 to 48 NOPs
+// between, 5 runs each in vertical blanking (VDC background off) and on line 118 (background on), in
+// all three cycles.  The console returned the word at the new address in every run.  Here those reads
+// come 1 to 14 clocks early, so the r7 fault above had another cause; it is not found.  Reads up to
+// HW_EARLY_READ_OK clocks early are not reported.
+static const int32 HW_EARLY_READ_OK = 14;
+
 static void HWCheck_VDCEarlyRead(const unsigned chip, const int32 early)
 {
- if(HWCheck_On())
+ if(HWCheck_On() && early > HW_EARLY_READ_OK)
   HWCheck_Report(HWC_VDC_EARLY_READ, "HuC6270-%c video memory read came %d CPU clocks before the word asked for was ready [VRR read after MARR, line %u]", 'A' + chip, (int)early, (unsigned)KING_RasterCounter());
 }
 

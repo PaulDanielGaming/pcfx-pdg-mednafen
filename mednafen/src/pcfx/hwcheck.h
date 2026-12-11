@@ -47,6 +47,7 @@ enum
  HWC_VDC_EARLY_READ,	// HuC6270 VRAM read before the word asked for with MARR is ready (information)
  HWC_CD_WAIT,		// CD read that waits long for the drive (information)
  HWC_DECODE_RACE,	// RAINBOW decodes a strip the SCSI DMA has not finished writing
+ HWC_STRIP_SPACING,	// no zero byte between two RAINBOW strips of a transfer
  HWC_COUNT
 };
 
