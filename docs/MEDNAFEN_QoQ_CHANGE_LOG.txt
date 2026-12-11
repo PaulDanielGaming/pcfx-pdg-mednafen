@@ -2115,6 +2115,23 @@ PC-FX PDG Mednafen : change log
     Grey bars in the capture: Cb 127.4-127.6, Cr 127.3-128.0.
     Remaining difference not traced to the console or the
     capture device. Defaults unchanged.
+
+32. CD-R TIMING PROFILE NOT ADDED (Dec 11 2026)
+----------------------------------------------------------------
+
+  PCFXemu 3.0 (26f1006): two drive timing profiles.
+    Pressed (default): 120-sector read-ahead, no per-READ
+    latency, no REQ delay.
+    CD-R: seek, lock and settle model from the author's own
+    burned lab discs (DIAG5, FE_game labs), four runs (one
+    cold, three warm). Disc brand, burn speed, laser
+    condition and console model not recorded.
+  Paul Daniel's console: Gold Archival CD-R burns show no
+  noticeable timing difference from pressed discs.
+  Decision: one drive timing, fitted to a retail console
+  (section 6). No media profile and no setting that loosens
+  the drive timing; a patch or homebrew build gets no more
+  leeway here than on the console.
 ================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------

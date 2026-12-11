@@ -932,6 +932,8 @@ Recorded so nobody re-treads it.
 
 **Washed-out blue on VDC menu text.** Deliberately left alone. The blue channel is already pinned at 254; the text reads pale because red and green are also high. Chroma gain cannot reach it. Candidates — the 4-bit palette chroma expansion reaching only 88% of full range, Y read too wide, or the palette format not being Y:8/U:4/V:4 — are indistinguishable without a hardware reference. The palette path feeds every VDC layer in every PC-FX game, so changing it on a guess is high blast radius with no oracle.
 
+**Separate CD-R and pressed-disc drive timing.** Not added, by decision (2026-12-11). PCFXemu 3.0 (26f1006) splits its drive timing in two. Its pressed-disc profile, the default, reads ahead 120 sectors with no per-READ latency, so loads run faster and more leniently than under its CD-R profile. Its CD-R profile rests on four runs (one cold, three warm) of its author's own burns, with no record of disc brand, burn speed, laser condition or console model. On Paul Daniel's console, Gold Archival CD-R burns show no noticeable timing difference from pressed discs. This build keeps one drive timing, fitted to a retail console (section 6), and offers no setting that loosens it: a patch or homebrew build tested here gets no more leeway than the console gives it.
+
 **Block-boundary over-read.** `bits_bytes_left` counts physical bytes, but the fetch decrements by one while consuming two on a stuffed 0xFF pair. 18.6% of strips over-read by up to 15 bytes. Charging the stuffed byte takes it to zero — but output is byte-identical everywhere testable, so it was not shipped. Noted for anyone working on the starvation path.
 
 ---
