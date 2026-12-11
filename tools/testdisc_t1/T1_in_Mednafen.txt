@@ -1,0 +1,50 @@
+TEST DISC T1 IN PC-FX PDG MEDNAFEN
+For comparison with the console capture. Linux build of 0790a06's emulator
+source, OpenGL, no shader, 2026-12-11, three full cycles in each mode. Report: pcfx.hwcheck report.
+Strict: pcfx.hwcheck strict. The tags are the hardware checks' on-screen
+tags (README section 13).
+
+PAGE              REPORT                              STRICT
+1 VRAM READ       Every row NEW, 5 of 5, both          as report
+                  columns. EARLY VRAM READ logged
+                  1 to 14 CPU clocks early.
+2 COLOUR BARS     Top and bottom identical.            as report
+3 END GAP 0       White strip shown. NO END GAP.       White strip left out;
+                                                       magenta there.
+3 END GAP 2-16    White strip shown. No tag.           as report
+4 ODD             All strips shown. STRIP              Strips 9-14 left out;
+                  MISALIGNED.                          magenta there.
+4 BAD DATA        All strips shown; strip 8 drawn      as report
+                  from the garbled data. STRIP
+                  CORRUPT, NO END GAP.
+4 SHORT           All strips shown. STRIP CORRUPT,     as report
+                  NO END GAP.
+4 NO HEADER       Strips shown, last strip short of    as report
+                  the bottom. STRIP CORRUPT, NO END
+                  GAP.
+4 SIZE 1000       Strips 9-14 not shown (magenta):     as report
+                  the header search stops after 512
+                  bytes. STRIP MISSING, NO END GAP.
+4 SIZE 2000-6000  Strips 9-14 not shown (magenta).     as report
+                  STRIP MISSING; LARGE STRIP (log
+                  only) for 3000 and 6000.
+5 STRIP LIMIT     Every strip shown, the 15th from     as report
+                  lines 0 to 6 and the 14th from
+                  lines 8 to 20 included.
+6 BACKDROP        Magenta.                             as report
+7 COLOUR GRID     Palette and RAINBOW versions         as report
+                  identical.
+8 VRAM WRITES     0 wrong of 320 at every spacing,     as report
+                  both columns.
+9 PALETTE         Blue, green and red bands, the       as report
+                  changes shown from the lines they
+                  are made on.
+END               "T1 COMPLETE: 3 CYCLES RUN",         as report
+                  "TURN OFF THE CONSOLE."
+
+KNOWN CONSOLE RESULTS TO COMPARE
+  END GAP 0       GhostWing FX r33-r35: the bottom strip black.
+  ODD             Far East of Eden r5: black bars.
+  STRIP LIMIT     GhostWing FX: with 15 strips from line 6 the last strip
+                  went dark in single frames, and the lines below the last
+                  strip decoded were black.

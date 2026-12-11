@@ -74,8 +74,19 @@ def put_eob(b, table):
     code, bc = table[0x00]
     b.put(code, bc)
 
-def strip(cols, first):
-    """cols: 16 (y, u, v) values 0-255; returns the strip's bytes."""
+def strip(cols, first, fault=None, arg=0):
+    """cols: 16 (y, u, v) values 0-255; returns the strip's bytes.
+
+    fault, for the strip-fault tests:
+      'odd'      one extra zero byte, not padded: the strip's size is odd,
+                 so the next strip's header starts on an odd byte
+      'garbage'  after the first 40 bytes of coded data, bytes that do not
+                 decode as the picture (no 0xFF), size unchanged
+      'short'    the coded data cut to a third and the size with it, so the
+                 decoder runs out of data inside the strip
+      'nohdr'    the header's 0xFF written as 0x00
+      'size'     zero bytes added inside the strip to a total of arg bytes
+    """
     b = Bits()
     dy = du = dv = 0
     for (y, u, v) in cols:
@@ -91,17 +102,29 @@ def strip(cols, first):
         dv = tv
         put_eob(b, ACUV)
     payload = b.flush()
+    if fault == 'garbage':
+        n = len(payload) - 40
+        payload = payload[:40] + bytes((0x35 + 0x5B * k) & 0x7F for k in range(n))
+    if fault == 'short':
+        payload = payload[:len(payload) // 3]
     if first:
         payload = bytes([2] * 128) + payload
     payload += b'\x00' * 4
-    if len(payload) & 1:
+    if fault == 'odd':
+        if not (len(payload) & 1):
+            payload += b'\x00'
+    elif len(payload) & 1:
         payload += b'\x00'
+    if fault == 'size':
+        payload += b'\x00' * (arg - 4 - len(payload))
     size = len(payload) + 2
-    return bytes([0xFF, 0xFF if first else 0xF8, size >> 8, size & 0xFF]) + payload
+    head = bytes([0x00 if fault == 'nohdr' else 0xFF, 0xFF if first else 0xF8, size >> 8, size & 0xFF])
+    return head + payload
 
-def frame(rows):
-    """rows: one list of 16 (y, u, v) per strip."""
-    return b''.join(strip(r, i == 0) for i, r in enumerate(rows))
+def frame(rows, faults=None):
+    """rows: one list of 16 (y, u, v) per strip; faults: {strip: (fault, arg)}."""
+    faults = faults or {}
+    return b''.join(strip(r, i == 0, *faults.get(i, (None, 0))) for i, r in enumerate(rows))
 
 if __name__ == '__main__':
     print('DC Y codes', sorted(DCY.items())[:16])

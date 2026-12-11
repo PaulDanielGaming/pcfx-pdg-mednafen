@@ -9,6 +9,14 @@ Frames (14 strips, 224 lines):
           strips 0-6 the same, strip 13 black.
   gap0/1  two pictures shown in turn for the end-gap test: strips in two
           greys, swapped between the two, strip 14 (the last) white.
+  <fault>_0/_1  the gap pictures with strip 8 (index 7) faulty (rbenc.strip):
+          odd, garbage, short, nohdr, and size1000/2000/3000/6000 (strip 8
+          made that many bytes long with zero bytes inside it).
+  lim0/1  the gap pictures with 15 strips, the 15th white, for the strip
+          limit test.
+  gridA/B the colour grid as RAINBOW frames, 16x16 blocks: A has the grey
+          ramp (Y 00, 11 ... FF) on strip 1 and V 0-7 on strips 2-9, B has
+          V 8-15 on strips 1-8; U 0-15 across, Y 80; the rest black.
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -48,13 +56,35 @@ def gap(phase):
     rows.append([(0xF0, 0x80, 0x80)] * 16)
     return rows
 
-F = {'bars': frame(bars), 'gap0': frame(gap(0)), 'gap1': frame(gap(1))}
+def gap15(phase):
+    rows = gap(phase)[:13]
+    rows.append(gap(phase)[0 if phase else 1])
+    rows.append([(0xF0, 0x80, 0x80)] * 16)
+    return rows
+
+BLACK = [(0x10, 0x80, 0x80)] * 16
+RAMP = [(0x11 * k, 0x80, 0x80) for k in range(16)]
+def vrow(v):
+    return [(0x80, u * 16, v * 16) for u in range(16)]
+gridA = [RAMP] + [vrow(v) for v in range(8)] + [BLACK] * 5
+gridB = [vrow(v) for v in range(8, 16)] + [BLACK] * 6
+assert len(gridA) == len(gridB) == 14
+
+F = {'bars': frame(bars), 'gap0': frame(gap(0)), 'gap1': frame(gap(1)),
+     'lim0': frame(gap15(0)), 'lim1': frame(gap15(1)),
+     'gridA': frame(gridA), 'gridB': frame(gridB)}
+for name, fault, arg in (('odd', 'odd', 0), ('garbage', 'garbage', 0), ('short', 'short', 0),
+                         ('nohdr', 'nohdr', 0), ('size1000', 'size', 1000), ('size2000', 'size', 2000),
+                         ('size3000', 'size', 3000), ('size6000', 'size', 6000)):
+    for ph in (0, 1):
+        F['%s_%d' % (name, ph)] = frame(gap(ph), {7: (fault, arg)})
 
 with open(sys.argv[1], 'w') as o:
     o.write('/* made by tools/mkframes.py */\n')
     o.write('static const u16 g_colours[16] = { %s };\n' % ', '.join('0x%02X%X%X' % c for c in ALL))
     for k, v in F.items():
-        assert len(v) % 2 == 0
+        if len(v) & 1:
+            v = v + b'\x00'            # whole KRAM words; the odd strip's frame ends with one zero
         words = [v[i] | v[i + 1] << 8 for i in range(0, len(v), 2)]   # RAINBOW reads the low byte of a KRAM word first
         o.write('static const u16 g_%s[%d] = {\n' % (k, len(words)))
         for i in range(0, len(words), 12):

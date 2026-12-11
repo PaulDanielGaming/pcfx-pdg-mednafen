@@ -2021,8 +2021,8 @@ PC-FX PDG Mednafen : change log
 
   TEST DISC T1 (tools/testdisc_t1)
     Program: src/main.c, libpcfx (KING, TETSU, VDC, BIOS
-    font), 16 KB; disc t1_cd.bin/cue, MODE1/2048, 300
-    sectors, md5 aa9286f3cb2ed0398162b8eaac98e526.
+    font), 78 KB; disc t1_cd.bin/cue, MODE1/2048, 300
+    sectors, md5 95e8de2beca17e5e08e2f1e9ecd314b7.
     Frames: tools/mkframes.py with tools/rbenc.py (RAINBOW
     strips of flat 16x16 blocks, DC only, codes inverted from
     rainbow_dcy/dcuv/acy/acuv.inc; quantisation 2, so DC d
@@ -2031,13 +2031,14 @@ PC-FX PDG Mednafen : change log
     KRAM: RAINBOW frames in bank A; BG0 text (16 colours,
     0x30000) and BG1 bars (256 colours, 0x20000) in bank B,
     microprogram slots 8-13 as the GhostWing FX D2 player.
-    Pages: VRAM READ, COLOUR, END GAP, BACKDROP
-    (README_T1.txt).
-    Mednafen (Linux, menu19 build): VRAM READ every row NEW
-    5/5; EARLY VRAM READ logged 1 to 14 clocks early. COLOUR
-    halves identical to the level (gamma 1, chroma 1). END
-    GAP: NO END GAP for 0 only; strict leaves the last strip
-    out for 0, magenta shows. BACKDROP magenta.
+    Pages: VRAM READ, COLOUR BARS, END GAP, STRIP FAULTS,
+    STRIP LIMIT, BACKDROP, COLOUR GRID, VRAM WRITES, PALETTE
+    (README_T1.txt); three cycles, then "TURN OFF THE
+    CONSOLE." (Second version, Dec 11: the strip faults,
+    strip limit, colour grid, VRAM writes and palette pages
+    and the end screen added; first version four pages,
+    repeating.)
+    Mednafen, report and strict: T1_in_Mednafen.txt.
     Not run on the console yet.
 ================================================================
 SETTINGS REFERENCE

@@ -750,14 +750,19 @@ What the console shows in place of a lost strip is taken from the captures (blac
 
 Not yet checked against the console: what an early VRR read returns, and the console's minimum gap after a transfer's last strip between 1 and 16 bytes (1 is shown to work by Hudson's discs).
 
-**Test disc T1** (`tools/testdisc_t1`, December 2026) measures both on the console, with every result on screen for a 60 fps capture (`README_T1.txt` there):
+**Test disc T1** (`tools/testdisc_t1`, December 2026) measures both on the console, and more, with every result on screen for a 60 fps capture. It runs three cycles of about 2.5 minutes, then shows "TURN OFF THE CONSOLE" (`README_T1.txt` there):
 
 - **VRAM READ:** VRR read 0 to 48 NOPs after MARR is set, in vertical blanking with the VDC background off and on raster line 118 (active display) with it on, five runs each. It shows the word read and whether it is the word asked for.
-- **COLOUR:** 16 colours drawn from the palette (KING BG1) and from a RAINBOW frame with the same Y, U and V, one above the other (section 2).
+- **COLOUR BARS:** 16 colours drawn from the palette (KING BG1) and from a RAINBOW frame with the same Y, U and V, one above the other (section 2).
 - **END GAP:** two RAINBOW frames in turn, each followed by 0 to 16 zero bytes and then the next frame, as in a packed film, with the backdrop magenta.
+- **STRIP FAULTS:** strip 8 one byte longer (so the strips after it start on odd bytes), its data garbled, cut short, without its header, or 1,000 to 6,000 bytes long.
+- **STRIP LIMIT:** 15 strips from lines 0 to 6 and 14 strips from lines 8 to 20.
 - **BACKDROP:** the colour shown where no layer is drawn.
+- **COLOUR GRID:** a 16-step grey ramp and every palette U and V at Y 80, from the palette and from RAINBOW.
+- **VRAM WRITES:** 64 words written with 0 to 8 NOPs between writes, then read back.
+- **PALETTE:** a palette entry changed in vertical blanking and at raster lines 100 and 160.
 
-In Mednafen every VRAM READ row reads the word asked for, and the short delays are logged as 1 to 14 CPU clocks early. The two colour halves are identical. NO END GAP fires for a gap of 0 only, and strict mode leaves that frame's last strip out, showing the backdrop. The RAINBOW frames come from `tools/rbenc.py`, a strip encoder for flat 16x16 blocks built on the Huffman tables of `rainbow_*.inc`.
+What Mednafen shows on every page, in report and strict mode, is in `T1_in_Mednafen.txt` there. The RAINBOW frames come from `tools/rbenc.py`, a strip encoder for flat 16x16 blocks built on the Huffman tables of `rainbow_*.inc`.
 
 ---
 

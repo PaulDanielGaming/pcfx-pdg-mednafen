@@ -1,28 +1,28 @@
 /* Test disc T1 for the PC-FX PDG Mednafen hardware checks.
 
-   Runs by itself (no pad needed) and repeats until the console is switched
-   off; every result is on screen, so a 60 frames a second capture of a few
-   cycles is the whole record.  The pages, about 70 s a cycle:
+   Runs by itself (no pad needed): three cycles of every test, about 2.5
+   minutes each, then "T1 COMPLETE: 3 CYCLES RUN" and "TURN OFF THE
+   CONSOLE."  Every result is on screen, so a 60 frames a second capture
+   from power-on to that screen is the whole record.  The pages of a cycle
+   (README_T1.txt has the detail):
 
-   1  VRAM READ (12 s)  HuC6270-A: MARR set to a word, VRR selected, then
-      read after 0 to 48 NOPs.  Done twice: in vertical blanking with the
-      VDC background off, and on raster line 118 (active display) with the
-      background on, when the VDC also fetches for the screen.  Each line
-      shows the value read; NEW is the word asked for, OLD the word the VDC
-      had fetched before (MARR's previous address plus one), anything else
-      as read.  Five runs a cycle; the page shows the last and counts how
-      many of the five gave NEW.
-   2  COLOUR (12 s)  The same 16 colours (8 greys, 8 colours) drawn twice:
-      the top half from the TETSU palette through KING BG1, the bottom half
-      as a RAINBOW frame with the same Y, U and V.  Bars 32 pixels wide.
-   3  END GAP (8 x 5 s)  Two RAINBOW frames shown in turn, 30 a second,
-      14 strips, the last strip white.  In KRAM each frame is followed by
-      N zero bytes and then the next frame's first strip, as in a film
-      packed slot to slot.  N = 0, 2, 4, 6, 8, 10, 12, 16, shown at the
-      top.  The backdrop (TETSU palette entry 0) is magenta here, so a
-      strip the console does not show reads as black or magenta.
-   4  BACKDROP (6 s)  Every layer off but the text: the screen shows the
-      backdrop, palette entry 0, set to magenta.
+    0  title, the cycle number
+    1  VRAM READ     VRR read 0 to 48 NOPs after MARR is set (HuC6270-A),
+                     in vblank with the background off and on raster line
+                     118 with it on; five runs
+    2  COLOUR BARS   16 colours from the TETSU palette (KING BG1, top) and
+                     from a RAINBOW frame (bottom), the same Y, U and V
+    3  END GAP       two RAINBOW frames in turn, each followed by 0 to 16
+                     zero bytes and then the next frame; backdrop magenta
+    4  STRIP FAULTS  strip 8 odd-sized, garbled, cut short, without its
+                     header, or 1000 to 6000 bytes long
+    5  STRIP LIMIT   15 strips from lines 0-6, 14 strips from lines 8-20
+    6  BACKDROP      every layer off, palette entry 0 magenta
+    7  COLOUR GRID   grey ramp and every U, V of the palette at Y 80, from
+                     the palette and from RAINBOW
+    8  VRAM WRITES   64 words written with 0 to 8 NOPs between, read back
+    9  PALETTE       entry 17 changed in vblank and at raster lines 100 and
+                     160, during the picture
 
    KRAM: bank A (words 0x00000-0x1FFFF) holds the RAINBOW frames, bank B
    the KING planes (BG1 at 0x20000, the text, BG0, at 0x30000), as the
@@ -280,6 +280,8 @@ static void kram_zero(u32 word, u32 n)
 
 static u32 s_rb_frame;                  /* KRAM word of the frame shown */
 static int s_rb_on;
+static u16 s_rb_strips = STRIPS;        /* strips decoded a field */
+static u16 s_rb_line = START_LINE;      /* first line of the first strip */
 
 /* Called once a field, after vblank, as the GhostWing FX player does it. */
 static void rainbow_field(void)
@@ -289,8 +291,8 @@ static void rainbow_field(void)
         return;
     }
     king_reg32(0x41, s_rb_frame);
-    king_reg16(0x43, STRIPS);
-    king_reg16(0x42, START_LINE);
+    king_reg16(0x43, s_rb_strips);
+    king_reg16(0x42, s_rb_line);
     king_reg16(0x40, 1);
 }
 
@@ -391,39 +393,327 @@ static void video_init(void)
 
 static const u8 s_gaps[] = { 0, 2, 4, 6, 8, 10, 12, 16 };
 
-/* Frame 0, N zero bytes, frame 1, N zero bytes, frame 0 again (what follows
-   frame 1), N zero bytes; returns the two frames' KRAM words. */
-static void gap_load(int n, u32 *f0, u32 *f1)
+/* Frame a, n zero bytes, frame b, n zero bytes, frame a again (what follows
+   frame b), n zero bytes, as a film packed slot to slot; returns the two
+   frames' KRAM words. */
+static void pair_load(const u16 *a, u32 alen, const u16 *b, u32 blen, int n, u32 *f0, u32 *f1)
 {
-    u32 w = FR_GAP, z = n / 2, len = sizeof(g_gap0) / 2;
-    kram_zero(FR_GAP, 3 * (len + z) + 64);
+    u32 w = FR_GAP, z = n / 2;
+    kram_zero(FR_GAP, 2 * alen + blen + 3 * z + 64);
     *f0 = w;
-    kram_load(w, g_gap0, len); w += len + z;
+    kram_load(w, a, alen); w += alen + z;
     *f1 = w;
-    kram_load(w, g_gap1, len); w += len + z;
-    kram_load(w, g_gap0, len);
+    kram_load(w, b, blen); w += blen + z;
+    kram_load(w, a, alen);
 }
+
+#define PAIR(a, b) a, sizeof(a) / 2, b, sizeof(b) / 2
+
+/* The two frames in turn, 30 a second, for the given seconds. */
+static void show_pair(u32 f0, u32 f1, u32 seconds)
+{
+    u32 t;
+    s_rb_on = 1;
+    for (t = 0; t < seconds * 60; t += 2) {
+        s_rb_frame = (t & 2) ? f1 : f0;
+        wait_shown(2);
+    }
+    s_rb_on = 0;
+    rainbow_field();
+}
+
+static void title(const char *a, const char *b)
+{
+    text_clear();
+    put_str(1, 10, a);
+    if (b)
+        put_str(1, 20, b);
+}
+
+/* ---- page 5: strip faults ---- */
+
+static const struct {
+    const char *name, *what;
+    const u16 *a;
+    u32 alen;
+    const u16 *b;
+    u32 blen;
+} s_faults[] = {
+    { "T1  STRIP FAULT: ODD", "STRIPS 9-14 START ON ODD BYTES", PAIR(g_odd_0, g_odd_1) },
+    { "T1  STRIP FAULT: BAD DATA", "STRIP 8 DATA GARBLED", PAIR(g_garbage_0, g_garbage_1) },
+    { "T1  STRIP FAULT: SHORT", "STRIP 8 CUT TO A THIRD", PAIR(g_short_0, g_short_1) },
+    { "T1  STRIP FAULT: NO HEADER", "STRIP 8 HEADER MISSING", PAIR(g_nohdr_0, g_nohdr_1) },
+    { "T1  STRIP SIZE 1000 BYTES", "STRIP 8, ZERO BYTES INSIDE", PAIR(g_size1000_0, g_size1000_1) },
+    { "T1  STRIP SIZE 2000 BYTES", "STRIP 8, ZERO BYTES INSIDE", PAIR(g_size2000_0, g_size2000_1) },
+    { "T1  STRIP SIZE 3000 BYTES", "STRIP 8, ZERO BYTES INSIDE", PAIR(g_size3000_0, g_size3000_1) },
+    { "T1  STRIP SIZE 6000 BYTES", "STRIP 8, ZERO BYTES INSIDE", PAIR(g_size6000_0, g_size6000_1) },
+};
+
+static void faults_page(void)
+{
+    int i;
+    for (i = 0; i < (int)(sizeof(s_faults) / sizeof(s_faults[0])); i++) {
+        u32 f0, f1;
+        pair_load(s_faults[i].a, s_faults[i].alen, s_faults[i].b, s_faults[i].blen, 16, &f0, &f1);
+        title(s_faults[i].name, s_faults[i].what);
+        show_pair(f0, f1, 4);
+    }
+}
+
+/* ---- page 6: strip limit ---- */
+
+static const u8 s_limits[][2] = {           /* strips, first line */
+    { 15, 0 }, { 15, 2 }, { 15, 4 }, { 15, 6 },
+    { 14, 8 }, { 14, 12 }, { 14, 16 }, { 14, 20 },
+};
+
+static void limit_page(void)
+{
+    char l[40], *p;
+    int i;
+    for (i = 0; i < (int)(sizeof(s_limits) / sizeof(s_limits[0])); i++) {
+        u32 f0, f1;
+        int n = s_limits[i][0], line = s_limits[i][1];
+        if (n == 15)
+            pair_load(PAIR(g_lim0, g_lim1), 16, &f0, &f1);
+        else
+            pair_load(PAIR(g_gap0, g_gap1), 16, &f0, &f1);
+        p = l;
+        p = dec(p, n, 2);
+        { const char *t = " STRIPS FROM LINE "; while (*t) *p++ = *t++; }
+        p = dec(p, line, 2);
+        *p = 0;
+        title("T1  STRIP LIMIT, LAST WHITE", l);
+        p = l;
+        { const char *t = "DECODING ENDS ON LINE "; while (*t) *p++ = *t++; }
+        p = dec(p, line + 16 * n, 3);   /* one strip per 16 lines from the first */
+        *p = 0;
+        put_str(1, 30, l);
+        s_rb_strips = n;
+        s_rb_line = line;
+        show_pair(f0, f1, 4);
+    }
+    s_rb_strips = STRIPS;
+    s_rb_line = START_LINE;
+}
+
+/* ---- page 7: colour grid ---- */
+
+/* BG1 cells of 16 x 16 pixels on the movie frame's strip lines: row r
+   (0-13) at lines START_LINE + 16 r; colour index first + 16 r + column. */
+static void grid_draw(int rows)
+{
+    int y, x;
+    king_set_kram_write(BARS_CG_WORD, 1);
+    for (y = 0; y < 256; y++) {
+        int r = (y - START_LINE) >> 4;
+        for (x = 0; x < BARS_ROW_WORDS; x++) {
+            u16 c = (y >= START_LINE && r < rows) ? 1 + r * 16 + (x * 2) / 16 : 0;
+            king_kram_write(c | (c << 8));
+        }
+    }
+}
+
+static void grid_page(void)
+{
+    int i, v;
+    u32 f0, f1;
+
+    /* A: grey ramp, then V 0-7 (palette entries 1-144) */
+    for (i = 0; i < 16; i++)
+        tetsu_set_palette(PAL_BARS + 1 + i, (u16)((0x11 * i) << 8) | 0x88);
+    for (v = 0; v < 8; v++)
+        for (i = 0; i < 16; i++)
+            tetsu_set_palette(PAL_BARS + 17 + v * 16 + i, 0x8000 | (i << 4) | v);
+    grid_draw(9);
+    tetsu_set_palette(0, 0x0088);
+    title("T1  COLOUR GRID A: PALETTE", 0);
+    put_str(1, 196, "RAMP, THEN V 0-7. U 0-F ACROSS");
+    layers(1, 1, 0);
+    wait_fields(6 * 60);
+    pair_load(PAIR(g_gridA, g_gridA), 16, &f0, &f1);
+    title("T1  COLOUR GRID A: MOVIE", 0);
+    put_str(1, 196, "RAMP, THEN V 0-7. U 0-F ACROSS");
+    layers(1, 0, 1);
+    show_pair(f0, f1, 6);
+
+    /* B: V 8-15 (palette entries 1-128) */
+    for (v = 0; v < 8; v++)
+        for (i = 0; i < 16; i++)
+            tetsu_set_palette(PAL_BARS + 1 + v * 16 + i, 0x8000 | (i << 4) | (v + 8));
+    grid_draw(8);
+    title("T1  COLOUR GRID B: PALETTE", 0);
+    put_str(1, 196, "V 8-F. U 0-F ACROSS");
+    layers(1, 1, 0);
+    wait_fields(6 * 60);
+    pair_load(PAIR(g_gridB, g_gridB), 16, &f0, &f1);
+    title("T1  COLOUR GRID B: MOVIE", 0);
+    put_str(1, 196, "V 8-F. U 0-F ACROSS");
+    layers(1, 0, 1);
+    show_pair(f0, f1, 6);
+
+    for (i = 0; i < 16; i++)                /* the bars page's colours back */
+        tetsu_set_palette(PAL_BARS + 1 + i, g_colours[i]);
+    bars_draw();
+}
+
+/* ---- page 8: VRAM writes ---- */
+
+#define VW_ADDR 0x3000                  /* 64 words written, C000 up */
+#define VW_WORDS 64
+#define NSPACE 5
+static const u8 s_spaces[NSPACE] = { 0, 1, 2, 4, 8 };
+static u16 s_wrong[2][NSPACE];          /* words wrong, of 5 x 64 */
+
+#define BURST(n) \
+    static void burst_##n(void) { \
+        u16 v = 0xC000; int c = VW_WORDS; \
+        vdc_reg(VDC_REG_MAWR, VW_ADDR); \
+        out16(0x400, VDC_REG_DATA); \
+        __asm__ volatile ( \
+            "1:\n\t" \
+            "out.h %0, 0x404[r0]\n\t" \
+            "add 1, %0\n\t" \
+            ".rept " #n "\n\tnop\n\t.endr\n\t" \
+            "add -1, %1\n\t" \
+            "bne 1b" \
+            : "+r"(v), "+r"(c) : : "memory"); }
+
+BURST(0) BURST(1) BURST(2) BURST(4) BURST(8)
+
+static void burst(int i)
+{
+    switch (i) {
+    case 0: burst_0(); break;   case 1: burst_1(); break;
+    case 2: burst_2(); break;   case 3: burst_4(); break;
+    default: burst_8(); break;
+    }
+}
+
+static int vw_check(void)
+{
+    int i, k, bad = 0;
+    vdc_reg(VDC_REG_MARR, VW_ADDR);
+    out16(0x400, VDC_REG_DATA);
+    for (i = 0; i < VW_WORDS; i++) {
+        for (k = 0; k < 64; k++) __asm__ volatile ("nop");
+        if (in16(0x404) != 0xC000 + i)
+            bad++;
+    }
+    return bad;
+}
+
+static void vw_clear(void)
+{
+    int i;
+    vdc_reg(VDC_REG_MAWR, VW_ADDR);
+    out16(0x400, VDC_REG_DATA);
+    for (i = 0; i < VW_WORDS; i++) {
+        int k;
+        for (k = 0; k < 64; k++) __asm__ volatile ("nop");
+        out16(0x404, 0x5555);
+    }
+}
+
+static void vwrite_page(void)
+{
+    char l[40], *p;
+    int c, i, r, on;
+
+    for (c = 0; c < 2; c++)
+        for (i = 0; i < NSPACE; i++)
+            s_wrong[c][i] = 0;
+    for (r = 0; r < RUNS; r++)
+        for (c = 0; c < 2; c++) {
+            vdc_reg(VDC_REG_CR, c ? (VDC_CR_IRQ_VC | VDC_CR_BB) : VDC_CR_IRQ_VC);
+            for (i = 0; i < NSPACE; i++) {
+                vw_clear();
+                if (c) {
+                    while (raster() != 118) ;
+                } else {
+                    u32 f = g_fields;
+                    while (g_fields == f) ;
+                }
+                on = irq_disable();
+                burst(i);
+                irq_restore(on);
+                s_wrong[c][i] += vw_check();
+            }
+        }
+    vdc_reg(VDC_REG_CR, s_vdc_cr);
+
+    title("T1  VRAM WRITES, NO WAITING", "HUC6270-A, 64 WORDS A BURST");
+    put_str(1, 34, "WORDS WRONG OF 320 (5 x 64)");
+    put_str(1, 44, "NOPS   A: VBLANK   B: LINE 118");
+    for (i = 0; i < NSPACE; i++) {
+        p = dec(l, s_spaces[i], 4);
+        p = dec(p, s_wrong[0][i], 12);
+        p = dec(p, s_wrong[1][i], 13);
+        *p = 0;
+        s_fg = (s_wrong[0][i] == 0 && s_wrong[1][i] == 0) ? COL_GOOD : COL_BAD;
+        put_str(1, 56 + i * 10, l);
+        s_fg = COL_TEXT;
+    }
+    put_str(1, 118, "MAWR SET, THEN 64 WRITES WITH");
+    put_str(1, 128, "THE NOPS BETWEEN THEM; READ");
+    put_str(1, 138, "BACK SLOWLY. 5 RUNS.");
+    put_str(1, 154, "A: VDC BG OFF, IN VBLANK");
+    put_str(1, 164, "B: VDC BG ON, RASTER LINE 118");
+    wait_fields(10 * 60);
+}
+
+/* ---- page 9: palette writes during the picture ---- */
+
+static void palmid_page(void)
+{
+    int y, x;
+    u32 t, f;
+
+    king_set_kram_write(BARS_CG_WORD, 1);
+    for (y = 0; y < 256; y++)
+        for (x = 0; x < BARS_ROW_WORDS; x++)
+            king_kram_write(y >= 40 ? 0x1111 : 0);
+    title("T1  PALETTE WRITE MID-PICTURE", "ENTRY 17: BLUE IN VBLANK,");
+    put_str(1, 30, "GREEN AT LINE 100, RED AT 160");
+    layers(1, 1, 0);
+    for (t = 0; t < 6 * 60; t++) {
+        f = g_fields;
+        while (g_fields == f) ;
+        tetsu_set_palette(PAL_BARS + 17, 0x30E7);      /* blue */
+        while (raster() != 100) ;
+        tetsu_set_palette(PAL_BARS + 17, 0x9043);      /* green */
+        while (raster() != 160) ;
+        tetsu_set_palette(PAL_BARS + 17, 0x506E);      /* red */
+    }
+    layers(1, 0, 0);                    /* BG1 off before the bars go back */
+    bars_draw();
+}
+
+#define CYCLES 3
 
 int main(int argc, char *argv[])
 {
     char l[40], *p;
     int i;
-    u32 cycle = 0;
+    u32 cycle;
 
     video_init();
     vram_fill();
     kram_zero(FR_BARS, sizeof(g_bars) / 2 + 32);   /* 64 zero bytes after the frame */
     kram_load(FR_BARS, g_bars, sizeof(g_bars) / 2);
 
-    for (;;) {
-        cycle++;
-
-        /* page 1 */
-        s_rb_on = 0;
-        rainbow_field();
+    for (cycle = 1; cycle <= CYCLES; cycle++) {
+        p = l;
+        { const char *t = "CYCLE "; while (*t) *p++ = *t++; }
+        p = dec(p, cycle, 1);
+        { const char *t = " OF 3"; while (*t) *p++ = *t++; }
+        *p = 0;
+        title("T1  PC-FX PDG TEST DISC", l);
         layers(1, 0, 0);
-        text_clear();
-        put_str(1, 10, "MEASURING...");
+        wait_fields(3 * 60);
+
+        /* page 1: VRAM reads */
+        put_str(1, 40, "MEASURING...");
         vram_run();
         text_clear();
         vram_page();
@@ -434,46 +724,56 @@ int main(int argc, char *argv[])
         put_str(27, 10, l);
         wait_fields(12 * 60);
 
-        /* page 2 */
-        text_clear();
-        put_str(1, 10, "T1  COLOUR  TOP: KING PALETTE");
+        /* page 2: colour bars */
+        title("T1  COLOUR  TOP: KING PALETTE", 0);
         put_str(1, 212, "BOTTOM: RAINBOW, SAME Y U V");
         s_rb_frame = FR_BARS;
         s_rb_on = 1;
         layers(1, 1, 1);
         wait_shown(12 * 60);
+        s_rb_on = 0;
+        rainbow_field();
 
-        /* page 3 */
+        /* page 3: end gap */
         tetsu_set_palette(0, 0x70CD);   /* backdrop magenta */
         layers(1, 0, 1);
         for (i = 0; i < (int)sizeof(s_gaps); i++) {
-            u32 f0, f1, t;
-            s_rb_on = 0;
-            rainbow_field();
-            gap_load(s_gaps[i], &f0, &f1);
-            text_clear();
+            u32 f0, f1;
+            pair_load(PAIR(g_gap0, g_gap1), s_gaps[i], &f0, &f1);
             p = l;
+            { const char *t = "T1  END GAP "; while (*t) *p++ = *t++; }
             p = dec(p, s_gaps[i], 2);
+            { const char *t = " ZERO BYTES"; while (*t) *p++ = *t++; }
             *p = 0;
-            put_str(1, 10, "T1  END GAP");
-            put_str(13, 10, l);
-            put_str(16, 10, "ZERO BYTES");
-            put_str(1, 20, "BACKDROP: MAGENTA");
-            s_rb_on = 1;
-            for (t = 0; t < 5 * 60; t += 2) {
-                s_rb_frame = (t & 2) ? f1 : f0;
-                wait_shown(2);
-            }
+            title(l, "BACKDROP: MAGENTA");
+            show_pair(f0, f1, 4);
         }
 
-        /* page 4 */
-        s_rb_on = 0;
-        rainbow_field();
+        /* page 4: strip faults; page 5: strip limit (backdrop magenta) */
+        faults_page();
+        limit_page();
+
+        /* page 6: backdrop */
         layers(1, 0, 0);
-        text_clear();
-        put_str(1, 10, "T1  BACKDROP: PALETTE 0 MAGENTA");
+        title("T1  BACKDROP: PALETTE 0 MAGENTA", 0);
         wait_fields(6 * 60);
         tetsu_set_palette(0, 0x0088);
+
+        /* page 7: colour grid; page 8: VRAM writes; page 9: palette */
+        grid_page();
+        layers(1, 0, 0);
+        vwrite_page();
+        palmid_page();
     }
+
+    /* the end */
+    s_rb_on = 0;
+    rainbow_field();
+    layers(1, 0, 0);
+    tetsu_set_palette(0, 0x0088);
+    title("T1  COMPLETE: 3 CYCLES RUN", 0);
+    put_str(1, 100, "TURN OFF THE CONSOLE.");
+    for (;;)
+        ;
     return 0;
 }
