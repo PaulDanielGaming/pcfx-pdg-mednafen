@@ -871,6 +871,13 @@ static MDFN_COLD void LoadCustomPalette(VirtualFS* vfs)
 }
 
 
+static std::vector<std::pair<std::string, std::string>> LaunchOverrides;
+
+void MDFNI_SetLaunchOverrides(const std::vector<std::pair<std::string, std::string>>& overrides)
+{
+ LaunchOverrides = overrides;
+}
+
 static MDFN_COLD void LoadCommonPost(const std::string& fbase_name, GameFile* gf)
 {
 	MDFN_printf(_("Using module: %s(%s)\n"), MDFNGameInfo->shortname, MDFNGameInfo->fullname);
@@ -879,6 +886,12 @@ static MDFN_COLD void LoadCommonPost(const std::string& fbase_name, GameFile* gf
 
 	 Settings.Load(MDFN_MakeFName(MDFNMKF_PMCONFIG, 0, "cfg").c_str(), true);
 	 Settings.Load(MDFN_MakeFName(MDFNMKF_PGCONFIG, 0, "cfg").c_str(), true);
+
+	 for(auto const& o : LaunchOverrides)
+	 {
+	  if(Settings.SetOverride(o.first.c_str(), o.second.c_str()))
+	   MDFN_printf(_("Additional option: %s %s\n"), o.first.c_str(), o.second.c_str());
+	 }
 
 	 MDFN_printf("\n");
 

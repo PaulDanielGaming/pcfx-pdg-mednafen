@@ -29,6 +29,8 @@
 #include "rainbow.h"
 #include "huc6273.h"
 #include "fxscsi.h"
+#include "hwcheck.h"
+#include <mednafen/video/text.h>
 #include <mednafen/cdrom/scsicd.h>
 #include <mednafen/mempatcher.h>
 #include <mednafen/cdrom/CDInterface.h>
@@ -58,6 +60,400 @@ static const int RAM_PageSize = 2048;
 static const int RAM_PageNOTMask = ~(RAM_PageSize - 1);
 
 static uint16 Last_VDC_AR[2];
+
+// Memory and port costs measured on a real PC-FX (2026-11-29, 2026-11-30).  Console against stock Mednafen, CPU clocks
+// an instruction: LD.W work RAM 5.1 / 3.0, ST.W work RAM 3.0 / 1.0, two
+// LD.Ws 512 KB apart (a new DRAM row each) 13.2 / 11.0, LD.H BIOS ROM 6.1 / 5.0, IN.H HuC6261 status 7.24 / 7.0, OUT.H
+// HuC6270 VRAM 10.2 (12.6 in burst mode) / 3.0, MUL 14.0 / 13.0, DIV 39.0 / 38.0.  The RAM and ROM charges apply to
+// data accesses only (PCFX_V810.InstrFetch is set for instruction fetches in the accurate-mode core); the fast-mode
+// core does not fetch through these handlers.
+static uint32 RAMWaitClocks = 0;	// pcfx.ram_wait_clocks: each work RAM data access
+static uint32 RAMRowClocks = 3;		// pcfx.ram_row_clocks: a work RAM data access on a new DRAM row (fetches keep 3)
+static uint32 ROMWaitClocks = 0;	// pcfx.rom_wait_clocks: each BIOS ROM data access, over the stock 2
+static uint32 VCEReadExtraClocks = 0;	// pcfx.vce_read_clocks: each HuC6261 port read, over the stock 4
+static uint32 VDCWritePace = 0;		// pcfx.vdc_write_pace: clocks from a HuC6270 VRAM data write to the chip taking the next
+static v810_timestamp_t VDCWriteFreeTS[2];	// when each HuC6270 takes its next VRAM data write
+static uint32 VDCReadPace = 0;		// pcfx.vdc_read_pace: clocks from a HuC6270 VRAM read (VRR read or MARR write) until the next word is ready
+static v810_timestamp_t VDCReadFreeTS[2];	// when each HuC6270 has its next VRAM read word ready
+static bool VDCReadAfterMARR[2];		// a MARR write since the last VRAM read (pcfx.hwcheck)
+
+// A CPU halfword write to a HuC6270 data port (port or memory-mapped) while the address register selects VWR
+// (register 2): wait until the chip takes it, then charge the pace from there.  Byte writes are not paced (not measured).
+static INLINE void VDCWritePaceCheck(v810_timestamp_t &timestamp, const unsigned chip)
+{
+ if(!VDCWritePace || (Last_VDC_AR[chip] & 0x1F) != 0x02)
+  return;
+
+ if(timestamp < VDCWriteFreeTS[chip])
+  timestamp = VDCWriteFreeTS[chip];
+
+ VDCWriteFreeTS[chip] = timestamp + 2 + VDCWritePace;
+}
+
+// A CPU halfword read of a HuC6270 data port while the address register selects VRR (register 2): wait until the
+// chip has the word ready, then the chip fetches the next one, ready the pace later.  A write of MARR (register 1)
+// starts the first fetch.  Measured on a real PC-FX (2026-11-30): back-to-back IN.H from VRR 23.7 to 24.0 clocks in display, blanking and burst mode, against 7.0 stock;
+// the status register 7.0 on both.
+static void HWCheck_VDCEarlyRead(const unsigned chip, const int32 early);
+
+static INLINE void VDCReadPaceCheck(v810_timestamp_t &timestamp, const unsigned chip)
+{
+ if(!VDCReadPace || (Last_VDC_AR[chip] & 0x1F) != 0x02)
+  return;
+
+ if(VDCReadAfterMARR[chip])
+ {
+  VDCReadAfterMARR[chip] = false;
+  if(timestamp < VDCReadFreeTS[chip])
+   HWCheck_VDCEarlyRead(chip, VDCReadFreeTS[chip] - timestamp);
+ }
+
+ if(timestamp < VDCReadFreeTS[chip])
+  timestamp = VDCReadFreeTS[chip];
+
+ VDCReadFreeTS[chip] = timestamp + 4 + VDCReadPace;
+}
+
+static INLINE void VDCMARRWriteCheck(v810_timestamp_t timestamp, const unsigned chip)
+{
+ if(VDCReadPace && (Last_VDC_AR[chip] & 0x1F) == 0x01)
+ {
+  VDCReadFreeTS[chip] = timestamp + 2 + VDCReadPace;
+  VDCReadAfterMARR[chip] = true;
+ }
+}
+
+
+//
+// Hardware checks (pcfx.hwcheck, hwcheck.h).  Each rule is a condition found on a real PC-FX with a
+// patch or homebrew disc that the console handled differently from Mednafen; the rules' own
+// comments, at their call sites, give the console result behind each one.
+//
+unsigned HWCheck_Mode = HWCHECK_OFF;
+uint32 HWCheck_Frame = 0;			// frames emulated since the game was loaded
+static bool HWCheck_OSD = true;			// pcfx.hwcheck_osd
+static unsigned HWCheck_Corner = 3;		// pcfx.hwcheck_osd_corner: 0 top left, 1 top right, 2 bottom left, 3 bottom right
+static bool HWCheck_LogOn = true;		// pcfx.hwcheck_log
+static std::unique_ptr<FileStream> HWCheck_Log;
+static std::string HWCheck_LogPath;
+static uint64 HWCheck_Count[HWC_COUNT];		// occurrences this session
+static uint32 HWCheck_Last[HWC_COUNT];		// frame of the last occurrence plus 1; 0 never
+static uint32 HWCheck_Tag[HWC_COUNT];		// occurrences since the rule's tag came up
+static uint32 HWCheck_LogSec[HWC_COUNT];	// second (of emulated frames) of the log lines counted below
+static uint32 HWCheck_LogN[HWC_COUNT];		// log lines this second
+static uint64 HWCheck_Unlisted[HWC_COUNT];	// occurrences counted but not listed (over the log limit)
+
+static const unsigned HWCHECK_TAG_FRAMES = 180;		// a tag stays up 3 s after its rule's last occurrence
+static const unsigned HWCHECK_LOG_PER_SEC = 20;		// log lines per rule per second of emulation
+
+static const struct
+{
+ const char* tag;	// on screen and in the log
+ bool on_screen;	// false: log only (information, fires on Hudson's own discs too)
+ const char* console;	// what the console does, written to the log the first time the check fires
+ const char* fix;	// what to change in the disc
+} HWCheck_Rules[HWC_COUNT] =
+{
+ { "STRIP MISALIGNED", true,
+   "the console shows this strip black (Far East of Eden patch r5).",
+   "pad every movie strip to an even size, so that each strip starts on an even byte." },
+ { "NO END GAP", true,
+   "the console shows the frame's bottom strip black.",
+   "re-encode so that every movie frame leaves 16 or more zero bytes after its last strip." },
+ { "LARGE STRIP", false,
+   "information only: Hudson's Battle Heat and Zenki FX have strips up to 3,256 bytes and play cleanly.",
+   "none needed." },
+ { "STRIP CORRUPT", true,
+   "the console shows a thin seam and skips the strip (Queen of Queens).",
+   "re-encode the frame, and check that its data reaches video memory whole." },
+ { "STRIP MISSING", true,
+   "the rest of the frame is not shown.",
+   "re-encode the frame, and check that its data reaches video memory whole." },
+ { "MOVIE NOT READY", false,
+   "information only: Hudson's discs do this as a movie starts and play cleanly.",
+   "none needed if it happens only as a movie starts." },
+ { "ROTATION UNDER 8 SLOTS", true,
+   "the console does not draw the rotated layer at all.",
+   "give the rotated BG0 all 8 fetch slots of its video memory bank." },
+ { "EARLY VRAM READ", false,
+   "information only: the console reads the right word with no wait at all after MARR (up to 14 clocks early here), in blanking and during the picture.  A read can only come earlier than that by leaving out the register select.",
+   "select VRR after writing MARR, then read." },
+ { "LONG DISC WAIT", false,
+   "information only: a timing reference to set against a console capture.",
+   "none needed, unless the game stalls or loses sync here." },
+ { "FRAME NOT LOADED", true,
+   "not yet confirmed on the console; the strip would show partly new and partly old data, or nothing.",
+   "keep the disc reads further ahead of the movie, and show a frame only once its read has finished." },
+ { "STRIP SPACING", true,
+   "movie frames with no zero byte between strips did not show at all on the console; on Hudson's Queen of Queens, Far East of Eden, Battle Heat and Zenki FX discs, all but 8 of about 700,000 gaps between film strips are 8 zero bytes.",
+   "leave 8 zero bytes after every strip of a frame, as Hudson's discs do." },
+};
+
+static const char* HWCheck_ModeName(void)
+{
+ return (HWCheck_Mode == HWCHECK_STRICT) ? "strict" : ((HWCheck_Mode == HWCHECK_REPORT) ? "report" : "off");
+}
+
+static void HWCheck_OpenLog(void)
+{
+ if(HWCheck_Log || !HWCheck_LogOn || !HWCheck_On() || !MDFNGameInfo)
+  return;
+
+ try
+ {
+  HWCheck_LogPath = MDFN_GetBaseDirectory() + PSS + "pcfx_hwcheck.log";
+  HWCheck_Log.reset(new FileStream(HWCheck_LogPath, FileStream::MODE_WRITE));
+  HWCheck_Log->print_format("PC-FX PDG Mednafen hardware check log\nGame: %s\nMode: %s\nStarted at frame %u\n\n"
+	"Each line gives the frame, the check, what happened and, in brackets, the technical details.\n"
+	"The first time a check fires, the two lines under it say what the console does and how to fix it.\n"
+	"Checks marked information also fire on Hudson's own discs; they are there for reference.\n\n", MDFNGameInfo->name.c_str(), HWCheck_ModeName(), HWCheck_Frame);
+  HWCheck_Log->flush();
+ }
+ catch(std::exception& e)
+ {
+  HWCheck_Log.reset();
+  MDFN_Notify(MDFN_NOTICE_WARNING, _("pcfx.hwcheck: the log could not be opened: %s"), e.what());
+ }
+}
+
+static void HWCheck_CloseLog(void)
+{
+ if(!HWCheck_Log)
+  return;
+
+ try
+ {
+  HWCheck_Log->print_format("\nSummary at frame %u (mode %s)\n", HWCheck_Frame, HWCheck_ModeName());
+  for(unsigned r = 0; r < HWC_COUNT; r++)
+   HWCheck_Log->print_format("  %-22s %8llu%s\n", HWCheck_Rules[r].tag, (unsigned long long)HWCheck_Count[r], HWCheck_Rules[r].on_screen ? "" : "  (information)");
+  HWCheck_Log->close();
+ }
+ catch(std::exception& e)
+ {
+  MDFN_Notify(MDFN_NOTICE_WARNING, _("pcfx.hwcheck: the log could not be written: %s"), e.what());
+ }
+ HWCheck_Log.reset();
+}
+
+void HWCheck_Report(unsigned rule, const char* format, ...)
+{
+ if(!HWCheck_On() || rule >= HWC_COUNT)
+  return;
+
+ HWCheck_Count[rule]++;
+ if(!HWCheck_Last[rule] || (HWCheck_Frame + 1 - HWCheck_Last[rule]) > HWCHECK_TAG_FRAMES)
+  HWCheck_Tag[rule] = 0;
+ HWCheck_Tag[rule]++;
+ HWCheck_Last[rule] = HWCheck_Frame + 1;
+
+ if(!HWCheck_Log)
+  return;
+
+ const uint32 sec = HWCheck_Frame / 60;
+
+ if(HWCheck_LogSec[rule] != sec)
+ {
+  HWCheck_LogSec[rule] = sec;
+  HWCheck_LogN[rule] = 0;
+ }
+
+ if(HWCheck_LogN[rule] >= HWCHECK_LOG_PER_SEC)
+ {
+  HWCheck_Unlisted[rule]++;
+  return;
+ }
+ HWCheck_LogN[rule]++;
+
+ char buf[512];
+ va_list ap;
+
+ va_start(ap, format);
+ trio_vsnprintf(buf, sizeof(buf), format, ap);
+ va_end(ap);
+
+ try
+ {
+  if(HWCheck_Unlisted[rule])
+  {
+   HWCheck_Log->print_format("frame %8u  %s: %llu more since the last line, over the limit of %u a second\n", HWCheck_Frame, HWCheck_Rules[rule].tag, (unsigned long long)HWCheck_Unlisted[rule], HWCHECK_LOG_PER_SEC);
+   HWCheck_Unlisted[rule] = 0;
+  }
+  HWCheck_Log->print_format("frame %8u  %s: %s\n", HWCheck_Frame, HWCheck_Rules[rule].tag, buf);
+  if(HWCheck_Count[rule] == 1)
+   HWCheck_Log->print_format("                Console: %s\n                Fix: %s\n", HWCheck_Rules[rule].console, HWCheck_Rules[rule].fix);
+ }
+ catch(std::exception& e)
+ {
+  HWCheck_Log.reset();
+  MDFN_Notify(MDFN_NOTICE_WARNING, _("pcfx.hwcheck: the log could not be written: %s"), e.what());
+ }
+}
+
+// A read of VRR that comes before the word set by a MARR write is ready (pcfx.vdc_read_pace).
+// Console basis: Zenki FX English patch r7 (2026-11-06).  The patch set MARR, selected VRR and read
+// at once; on the console the read did not return the word at the new address (the character
+// select names stayed Japanese), while Mednafen held the CPU until the word was ready and returned
+// it.  What the console returns for an early read is not measured, so strict mode does not change it.
+// Information only (log, no tag): Hudson's Zenki FX reads 4 and 8 clocks early in its first 40 s and
+// plays cleanly on the console.
+// On a real PC-FX (2026-12-11) a MARR write, VRR select and VRR read with no wait between them returned
+// the word at the new address every time, in vertical blanking and during the picture.  Here those
+// reads come 1 to 14 clocks early, so the r7 fault above had another cause; it is not found.  Reads up to
+// HW_EARLY_READ_OK clocks early are not reported.
+static const int32 HW_EARLY_READ_OK = 14;
+
+static void HWCheck_VDCEarlyRead(const unsigned chip, const int32 early)
+{
+ if(HWCheck_On() && early > HW_EARLY_READ_OK)
+  HWCheck_Report(HWC_VDC_EARLY_READ, "HuC6270-%c video memory read came %d CPU clocks before the word asked for was ready [VRR read after MARR, line %u]", 'A' + chip, (int)early, (unsigned)KING_RasterCounter());
+}
+
+// The tags of rules that fired in the last 3 s, each on a black box in a corner of the picture
+// (pcfx.hwcheck_osd_corner), so they show in screenshots, recordings and a capture of the screen.
+static void HWCheck_EndFrame(EmulateSpecStruct* espec)
+{
+ if(!HWCheck_On())
+  return;
+
+ if(HWCheck_OSD && espec->surface && !espec->skip)
+ {
+  MDFN_Surface* sf = espec->surface;
+  const MDFN_Rect& dr = espec->DisplayRect;
+  const uint32 fg = sf->MakeColor(255, 72, 72);
+  const uint32 bg = sf->MakeColor(0, 0, 0);
+  const int32 fh = GetFontHeight(MDFN_FONT_6x9) + 1;
+  char txt[HWC_COUNT][48];
+  unsigned n = 0;
+
+  for(unsigned r = 0; r < HWC_COUNT; r++)
+  {
+   if(!HWCheck_Rules[r].on_screen || !HWCheck_Last[r] || (HWCheck_Frame + 1 - HWCheck_Last[r]) > HWCHECK_TAG_FRAMES)
+    continue;
+
+   trio_snprintf(txt[n], sizeof(txt[n]), "%s x%u", HWCheck_Rules[r].tag, HWCheck_Tag[r]);
+   n++;
+  }
+
+  const bool right = (HWCheck_Corner & 1);
+  const bool bottom = (HWCheck_Corner & 2);
+  int32 y = bottom ? (dr.y + dr.h - (int32)n * fh - 2) : (dr.y + 2);
+
+  for(unsigned i = 0; i < n; i++, y += fh)
+  {
+   if(y < 1 || (y + fh) > sf->h)
+    continue;
+
+   const int32 w = GetTextPixLength(txt[i], MDFN_FONT_6x9);
+   const int32 lw = (espec->LineWidths[0] != ~0) ? espec->LineWidths[y] : dr.w;
+   const int32 x = right ? (dr.x + lw - w - 3) : (dr.x + 2);
+
+   for(int32 yy = y - 1; yy < y + fh - 1; yy++)
+   {
+    uint32* row = sf->pixels + yy * sf->pitchinpix;
+
+    for(int32 xx = std::max<int32>(0, x - 2); xx < std::min<int32>(sf->w, x + w + 2); xx++)
+     row[xx] = bg;
+   }
+   DrawText(sf, x, y, txt[i], fg, MDFN_FONT_6x9);
+  }
+ }
+
+ HWCheck_Frame++;
+
+ if(HWCheck_Log && !(HWCheck_Frame % 60))
+ {
+  try
+  {
+   HWCheck_Log->flush();
+  }
+  catch(std::exception& e)
+  {
+   HWCheck_Log.reset();
+   MDFN_Notify(MDFN_NOTICE_WARNING, _("pcfx.hwcheck: the log could not be written: %s"), e.what());
+  }
+ }
+}
+
+// CD reads that wait long for the drive (scsicd.cpp, pcfx.cd_seek_model timing).  Information only:
+// Hudson's discs wait 2 to 4 s on spin-up after an idle too.  The log gives the timeline of long waits
+// to set against a console capture.
+static void HWCheck_CDWait(uint32 sa, uint32 sc, double total_ms, double seek_ms, double reset_ms, double spin_ms)
+{
+ if(total_ms >= 2000)
+  HWCheck_Report(HWC_CD_WAIT, "disc read of %u sectors at sector %u waited %.0f ms [seek %.0f, after drive reset %.0f, spin-up %.0f]", (unsigned)sc, (unsigned)sa, total_ms, seek_ms, reset_ms, spin_ms);
+}
+
+static void HWCheck_ReadSettings(void)
+{
+ const unsigned old_mode = HWCheck_Mode;
+
+ HWCheck_Mode = MDFN_GetSettingUI("pcfx.hwcheck");
+ HWCheck_OSD = MDFN_GetSettingB("pcfx.hwcheck_osd");
+ HWCheck_Corner = MDFN_GetSettingUI("pcfx.hwcheck_osd_corner") & 3;
+ HWCheck_LogOn = MDFN_GetSettingB("pcfx.hwcheck_log");
+
+ if(!HWCheck_On() || !HWCheck_LogOn)
+  HWCheck_CloseLog();
+ else if(!HWCheck_Log)
+  HWCheck_OpenLog();
+ else if(old_mode != HWCheck_Mode)
+ {
+  try
+  {
+   HWCheck_Log->print_format("frame %8u  mode now %s\n", HWCheck_Frame, HWCheck_ModeName());
+  }
+  catch(std::exception& e)
+  {
+   HWCheck_Log.reset();
+  }
+ }
+
+ SCSICD_SetReadDelayHook(HWCheck_On() ? HWCheck_CDWait : nullptr);
+}
+
+static void HWCheck_SettingChanged(const char* name)
+{
+ if(MDFNGameInfo && MDFNGameInfo->shortname && !strcmp(MDFNGameInfo->shortname, "pcfx"))
+  HWCheck_ReadSettings();
+}
+
+static void HWCheck_Start(void)
+{
+ HWCheck_CloseLog();
+ HWCheck_Frame = 0;
+ memset(HWCheck_Count, 0, sizeof(HWCheck_Count));
+ memset(HWCheck_Last, 0, sizeof(HWCheck_Last));
+ memset(HWCheck_Tag, 0, sizeof(HWCheck_Tag));
+ memset(HWCheck_LogSec, 0, sizeof(HWCheck_LogSec));
+ memset(HWCheck_LogN, 0, sizeof(HWCheck_LogN));
+ memset(HWCheck_Unlisted, 0, sizeof(HWCheck_Unlisted));
+ HWCheck_Mode = HWCHECK_OFF;
+ HWCheck_ReadSettings();
+}
+
+static void HWCheck_Stop(void)
+{
+ if(HWCheck_On())
+ {
+  bool any = false;
+
+  for(unsigned r = 0; r < HWC_COUNT; r++)
+   if(HWCheck_Count[r] && HWCheck_Rules[r].on_screen)
+   {
+    if(!any)
+     MDFN_printf(_("Hardware checks (pcfx.hwcheck %s):\n"), HWCheck_ModeName());
+    MDFN_printf("  %s: %llu\n", HWCheck_Rules[r].tag, (unsigned long long)HWCheck_Count[r]);
+    any = true;
+   }
+  if(!any)
+   MDFN_printf(_("Hardware checks (pcfx.hwcheck %s): none fired.\n"), HWCheck_ModeName());
+  if(HWCheck_Log)
+   MDFN_printf(_("Hardware check log: %s\n"), HWCheck_LogPath.c_str());
+ }
+ HWCheck_CloseLog();
+ SCSICD_SetReadDelayHook(nullptr);
+ HWCheck_Mode = HWCHECK_OFF;
+}
 
 static bool WantHuC6273 = false;
 
@@ -92,9 +488,11 @@ static void SaveBackupMemory(void);
 // is in the same DRAM page as the last access.
 #define RAMLPCHECK	\
 {					\
+  if(!PCFX_V810.InstrFetch)		\
+   timestamp += RAMWaitClocks;		\
   if((A & RAM_PageNOTMask) != RAM_LPA)	\
   {					\
-   timestamp += 3;			\
+   timestamp += PCFX_V810.InstrFetch ? 3 : RAMRowClocks;	\
    RAM_LPA = A & RAM_PageNOTMask;	\
   }					\
 }
@@ -151,6 +549,12 @@ static void RebaseTS(const v810_timestamp_t timestamp, const v810_timestamp_t ne
  next_timer_ts -= (timestamp - new_base_timestamp);
  next_adpcm_ts -= (timestamp - new_base_timestamp);
  next_king_ts -= (timestamp - new_base_timestamp);
+
+ for(unsigned chip = 0; chip < 2; chip++)
+ {
+  VDCWriteFreeTS[chip] = (VDCWriteFreeTS[chip] > timestamp) ? VDCWriteFreeTS[chip] - (timestamp - new_base_timestamp) : new_base_timestamp;
+  VDCReadFreeTS[chip] = (VDCReadFreeTS[chip] > timestamp) ? VDCReadFreeTS[chip] - (timestamp - new_base_timestamp) : new_base_timestamp;
+ }
 
  //printf("RTS: %d %d %d %d\n", next_pad_ts, next_timer_ts, next_adpcm_ts, next_king_ts);
 }
@@ -296,6 +700,50 @@ static void Emulate(EmulateSpecStruct *espec)
  // Call this AFTER all the EndFrame/Flush/ResetTS stuff
  RebaseTS(v810_timestamp, new_base_ts);
 
+
+ // PCFX_LUMA_LOG=1 in the environment prints one line per frame to stderr: frame number and the
+ // mean luma of the displayed picture on the video scale (16 black, 235 white).  For measuring
+ // black gaps (loads) against console captures with no recording.
+ {
+  static int luma_log = -1;
+  static uint32 luma_frame = 0;
+
+  if(luma_log < 0)
+   luma_log = getenv("PCFX_LUMA_LOG") ? 1 : 0;
+  if(luma_log && espec->surface && !espec->skip)
+  {
+   const MDFN_Surface* sf = espec->surface;
+   const MDFN_Rect dr = espec->DisplayRect;
+   double acc = 0;
+   uint64 npix = 0;
+
+   for(int32 y = dr.y; y < dr.y + dr.h; y++)
+   {
+    const uint32* row = sf->pixels + y * sf->pitchinpix;
+    int32 x0 = dr.x, w = dr.w;
+    uint64 line = 0;
+
+    if(espec->LineWidths[0] != ~0)
+     w = espec->LineWidths[y];
+    for(int32 x = x0; x < x0 + w; x++)
+    {
+     int r, g, b;
+
+     sf->DecodeColor(row[x], r, g, b);
+     line += 66 * r + 129 * g + 25 * b;
+    }
+    if(w > 0)
+    {
+     acc += (double)line / w;
+     npix++;
+    }
+   }
+   fprintf(stderr, "YF %u %.2f\n", luma_frame, npix ? 16.0 + acc / npix / 256.0 : 16.0);
+  }
+  luma_frame++;
+ }
+ HWCheck_EndFrame(espec);
+
  espec->MasterCycles = v810_timestamp - new_base_ts;
 
  PCFX_V810.ResetTS(new_base_ts);
@@ -348,6 +796,10 @@ static void PCFX_Reset(void)
 
  Last_VDC_AR[0] = 0;
  Last_VDC_AR[1] = 0;
+ VDCWriteFreeTS[0] = 0;
+ VDCWriteFreeTS[1] = 0;
+ VDCReadFreeTS[0] = 0;
+ VDCReadFreeTS[1] = 0;
 
  memset(RAM, 0x00, RAMSize);
 
@@ -600,7 +1052,24 @@ static MDFN_COLD void LoadCommon(std::vector<CDInterface*> *CDInterfaces)
  PCFX_V810.Init(cpu_mode, false);
  PCFX_V810.SetFlagUseStall(MDFN_GetSettingB("pcfx.v810_flag_stall"));
  KING_SetKRAMWriteExtraClocks(MDFN_GetSettingUI("pcfx.kram_write_clocks"));
+ KING_SetIOExtraClocks(MDFN_GetSettingUI("pcfx.king_io_clocks"));
+ KING_SetKRAMCostModel(MDFN_GetSettingUI("pcfx.kram_cost_model"));
+ KING_SetKBusArbitration(MDFN_GetSettingB("pcfx.kbus_arbitration"), MDFN_GetSettingUI("pcfx.kbus_wait_clocks"));
+ KING_SetPlaneTableStrict(MDFN_GetSettingB("pcfx.king_plane_table"));
  VDCDataWriteExtraClocks = MDFN_GetSettingUI("pcfx.vdc_data_write_clocks");
+ RAMWaitClocks = MDFN_GetSettingUI("pcfx.ram_wait_clocks");
+ RAMRowClocks = MDFN_GetSettingUI("pcfx.ram_row_clocks");
+ ROMWaitClocks = MDFN_GetSettingUI("pcfx.rom_wait_clocks");
+ VCEReadExtraClocks = MDFN_GetSettingUI("pcfx.vce_read_clocks");
+ VDCWritePace = MDFN_GetSettingUI("pcfx.vdc_write_pace");
+ VDCReadPace = MDFN_GetSettingUI("pcfx.vdc_read_pace");
+ PCFX_V810.MulDivExtraClocks = MDFN_GetSettingUI("pcfx.muldiv_extra_clocks");
+ PCFX_V810.FPUOperandTiming = MDFN_GetSettingB("pcfx.fpu_operand_timing");
+ PCFX_V810.BitStringTiming = MDFN_GetSettingB("pcfx.movbsu_timing");
+ PCFX_V810.IRQEntryExtraClocks = MDFN_GetSettingUI("pcfx.irq_entry_clocks");
+ KING_SetResetIRQ(MDFN_GetSettingB("pcfx.king_rst_irq"));
+ KING_SetFieldFlagBlanking(MDFN_GetSettingB("pcfx.field_flag_blanking"));
+ KING_SetInterlaceOdd262(MDFN_GetSettingB("pcfx.interlace_odd_262"));
 
  uint32 RAM_Map_Addresses[1] = { 0x00000000 };
  uint32 BIOSROM_Map_Addresses[1] = { 0xFFF00000 };
@@ -795,6 +1264,8 @@ static MDFN_COLD void LoadCommon(std::vector<CDInterface*> *CDInterfaces)
  {
   fx_vdc_chips[i] = new VDC();
   fx_vdc_chips[i]->SetUnlimitedSprites(MDFN_GetSettingB("pcfx.nospritelimit"));
+  fx_vdc_chips[i]->SetSMSpriteLimits(MDFN_GetSettingB("pcfx.vdc_sm_sprite_limit"));
+  fx_vdc_chips[i]->SetSATDMAClocks(MDFN_GetSettingUI("pcfx.satb_dma_clocks"));
   fx_vdc_chips[i]->SetVRAMSize(65536);
   fx_vdc_chips[i]->SetWSHook(NULL);
   fx_vdc_chips[i]->SetIRQHook(i ? VDCB_IRQHook : VDCA_IRQHook);
@@ -1023,6 +1494,8 @@ static MDFN_COLD void LoadCD(std::vector<CDInterface*> *CDInterfaces)
   MDFN_printf(_("Emulated CD-ROM drive speed: %ux\n"), (unsigned int)MDFN_GetSettingUI("pcfx.cdspeed"));
 
   PCFX_Power();
+
+  HWCheck_Start();
  }
  catch(...)
  {
@@ -1064,6 +1537,8 @@ static void SaveBackupMemory(void)
 
 static MDFN_COLD void CloseGame(void)
 {
+ HWCheck_Stop();
+
  try
  {
   SaveBackupMemory();
@@ -1104,6 +1579,15 @@ static void StateAction(StateMem *sm, const unsigned load, const bool data_only)
 
  MDFNSS_StateAction(sm, load, data_only, StateRegs, "MAIN");
 
+ if(load)
+ {
+  // Not saved: the HuC6270 write and read paces start clear after a state load (at most one access's difference).
+  VDCWriteFreeTS[0] = 0;
+  VDCWriteFreeTS[1] = 0;
+  VDCReadFreeTS[0] = 0;
+  VDCReadFreeTS[1] = 0;
+ }
+
  for(int i = 0; i < 2; i++)
   fx_vdc_chips[i]->StateAction(sm, load, data_only, i ? "VDC1" : "VDC0");
 
@@ -1131,6 +1615,23 @@ static void StateAction(StateMem *sm, const unsigned load, const bool data_only)
  //printf("0x%08x, %d %d %d %d\n", load, next_pad_ts, next_timer_ts, next_adpcm_ts, next_king_ts);
 }
 
+static const MDFNSetting_EnumList HWCheck_List[] =
+{
+ { "off", HWCHECK_OFF, gettext_noop("Off") },
+ { "report", HWCHECK_REPORT, gettext_noop("Report"), gettext_noop("Log and show each occurrence; emulation unchanged.") },
+ { "strict", HWCHECK_STRICT, gettext_noop("Strict"), gettext_noop("Report, and do what the console did where the console has confirmed it.") },
+ { NULL, 0 },
+};
+
+static const MDFNSetting_EnumList HWCheck_Corner_List[] =
+{
+ { "top_left", 0, gettext_noop("Top left") },
+ { "top_right", 1, gettext_noop("Top right") },
+ { "bottom_left", 2, gettext_noop("Bottom left") },
+ { "bottom_right", 3, gettext_noop("Bottom right") },
+ { NULL, 0 },
+};
+
 static const MDFNSetting_EnumList V810Mode_List[] =
 {
  { "fast", (int)V810_EMU_MODE_FAST, gettext_noop("Fast Mode"), gettext_noop("Fast mode trades timing accuracy, cache emulation, and executing from hardware registers and RAM not intended for code use for performance.")},
@@ -1145,16 +1646,6 @@ static const MDFNSetting_EnumList HDCWidthList[] =
  { "256", 256,	"256 pixels", gettext_noop("This value will cause heavy pixel distortion.") },
  { "341", 341,	"341 pixels", gettext_noop("This value will cause moderate pixel distortion.") },
  { "1024", 1024, "1024 pixels", gettext_noop("This value will cause no pixel distortion as long as interpolation is enabled on the video output device and the resolution is sufficiently high, but it will use a lot of CPU time.") },
- { NULL, 0 },
-};
-
-static const MDFNSetting_EnumList NTSCModeList[] =
-{
- { "off",        0, gettext_noop("Disabled"), gettext_noop("Raw 256-wide output, no filtering.") },
- { "svideo",     1, gettext_noop("S-Video"), gettext_noop("Colour bleed without composite artifacts.") },
- { "composite",  2, gettext_noop("Composite"), gettext_noop("Colour bleed plus dot crawl and artifacts.") },
- { "rgb",        3, gettext_noop("RGB"), gettext_noop("Crisp; minimal artifacts.") },
- { "monochrome", 4, gettext_noop("Monochrome"), gettext_noop("Desaturated with artifacts.") },
  { NULL, 0 },
 };
 
@@ -1176,29 +1667,51 @@ static const MDFNSetting PCFXSettings[] =
   { "pcfx.internal_bram_size_kbytes", MDFNSF_EMU_STATE | MDFNSF_CAT_PATH, gettext_noop("Size of internal Backup memory file, in kilobytes. Intended for developers only."), NULL, MDFNST_UINT, "32", "32", "128" },
   { "pcfx.external_bram_size_kbytes", MDFNSF_EMU_STATE | MDFNSF_CAT_PATH, gettext_noop("Size of external Backup memory file, in kilobytes (i.e. FX-BMP cartridge)."), NULL, MDFNST_UINT, "128", "128", "8192" },
   { "pcfx.main_memory_size_mbytes", MDFNSF_EMU_STATE | MDFNSF_CAT_PATH, gettext_noop("Size of main memory, in megabytes (original console was 2)."), NULL, MDFNST_UINT, "2", "2", "8" },
-  { "pcfx.cd_seek_scale", MDFNSF_NOFLAGS, gettext_noop("Scale factor for simulated CD seek latency, forward seeks."), gettext_noop("Scales the head-travel delay for reads ahead of the current head position. 0 disables the delay; 1.0 is the full PC Engine seek curve. 0.35 is calibrated against load gaps in a real PC-FX capture of Queen of Queens."), MDFNST_FLOAT, "0.35", "0.0", "2.0" },
-  { "pcfx.cd_seek_scale_back", MDFNSF_NOFLAGS, gettext_noop("Scale factor for simulated CD seek latency, backward seeks."), gettext_noop("Scales the head-travel delay for reads behind the current head position. 0.69 is calibrated against load gaps in a real PC-FX capture of Queen of Queens."), MDFNST_FLOAT, "0.69", "0.0", "2.0" },
+  { "pcfx.hwcheck", MDFNSF_NOFLAGS, gettext_noop("Hardware checks: conditions a real PC-FX handles differently from Mednafen."), gettext_noop("Each check is a condition found on a real PC-FX with a patch or homebrew disc that the console showed as a fault while Mednafen played it cleanly. Report: every occurrence goes to pcfx_hwcheck.log in the Mednafen folder and a red tag shows in a corner of the picture; emulation is unchanged. Strict: as report, and the emulator does what the console did, for the checks the console has confirmed (movie strips on odd bytes, and a frame's last strip with no zero byte after it, are not shown; a rotated BG0 without all eight fetch slots of its bank is not drawn)."), MDFNST_ENUM, "off", NULL, NULL, NULL, HWCheck_SettingChanged, HWCheck_List },
+  { "pcfx.hwcheck_osd", MDFNSF_NOFLAGS, gettext_noop("Show hardware check tags on the picture."), gettext_noop("A red tag on a black box for each check that fired in the last 3 seconds, with its count, in the corner set by pcfx.hwcheck_osd_corner. It is drawn into the emulated picture, so it shows in screenshots and recordings."), MDFNST_BOOL, "1", NULL, NULL, NULL, HWCheck_SettingChanged },
+  { "pcfx.hwcheck_osd_corner", MDFNSF_NOFLAGS, gettext_noop("Corner of the picture for the hardware check tags."), NULL, MDFNST_ENUM, "bottom_right", NULL, NULL, NULL, HWCheck_SettingChanged, HWCheck_Corner_List },
+  { "pcfx.hwcheck_log", MDFNSF_NOFLAGS, gettext_noop("Write hardware checks to pcfx_hwcheck.log."), gettext_noop("The log is in the Mednafen folder and starts afresh each time a game is loaded. It lists every occurrence (at most 20 a second for each check) with the frame number and details, and ends with a count for each check."), MDFNST_BOOL, "1", NULL, NULL, NULL, HWCheck_SettingChanged },
+  { "pcfx.cd_seek_model", MDFNSF_NOFLAGS, gettext_noop("Simulated CD seek latency model."), gettext_noop("1: seek times measured on a real PC-FX (2026-11-27). 0: the PC Engine CD seek curve scaled by pcfx.cd_seek_scale, pcfx.cd_seek_floor_scale and pcfx.cd_seek_scale_back, whose defaults are the fit of 2026-11-03 to load gaps in a console capture of Queen of Queens."), MDFNST_UINT, "1", "0", "1" },
+  { "pcfx.cd_seek_scale", MDFNSF_NOFLAGS, gettext_noop("Scale factor for simulated CD seek latency, forward seeks (pcfx.cd_seek_model 0)."), gettext_noop("Scales the head-travel delay for reads ahead of the current head position. 0 disables the delay; 1.0 is the full PC Engine seek curve, which was not measured on a PC-FX. 0.35 is calibrated against load gaps in a real PC-FX capture of Queen of Queens."), MDFNST_FLOAT, "0.35", "0.0", "2.0" },
+  { "pcfx.cd_seek_floor_scale", MDFNSF_NOFLAGS, gettext_noop("Scale for the floor of the simulated CD seek latency, forward seeks (pcfx.cd_seek_model 0)."), gettext_noop("The seek curve's value for a same-spot read is scaled by this and the travel above it by pcfx.cd_seek_scale. Negative: pcfx.cd_seek_scale is used for both."), MDFNST_FLOAT, "-1", "-1", "10" },
+  { "pcfx.cd_seek_scale_back", MDFNSF_NOFLAGS, gettext_noop("Scale factor for simulated CD seek latency, backward seeks (pcfx.cd_seek_model 0)."), gettext_noop("Scales the head-travel delay for reads behind the current head position. 0.69 is calibrated against load gaps in a real PC-FX capture of Queen of Queens."), MDFNST_FLOAT, "0.69", "0.0", "2.0" },
   { "pcfx.cd_reset_ms", MDFNSF_NOFLAGS, gettext_noop("Time in milliseconds after a CD drive reset before the drive delivers data."), gettext_noop("1920 is calibrated against load gaps in a real PC-FX capture of Queen of Queens. 0 is stock Mednafen."), MDFNST_FLOAT, "1920", "0", "10000" },
   { "pcfx.cd_spindown_s", MDFNSF_NOFLAGS, gettext_noop("CD drive idle time in seconds after which the next read pays a spin-up delay."), gettext_noop("10.5 is calibrated against load gaps in a real PC-FX capture of Queen of Queens."), MDFNST_FLOAT, "10.5", "0", "600" },
   { "pcfx.cd_spinup_ms_per_s", MDFNSF_NOFLAGS, gettext_noop("CD drive spin-up delay in milliseconds per second of idle beyond pcfx.cd_spindown_s."), gettext_noop("300 is calibrated against load gaps in a real PC-FX capture of Queen of Queens. 0 is stock Mednafen."), MDFNST_FLOAT, "300", "0", "10000" },
   { "pcfx.cd_spinup_max_ms", MDFNSF_NOFLAGS, gettext_noop("Upper limit in milliseconds of the CD drive spin-up delay."), gettext_noop("3900 is the delay at the longest idle in the calibration capture (23.5 s)."), MDFNST_FLOAT, "3900", "0", "10000" },
   { "pcfx.cd_sector_scale", MDFNSF_NOFLAGS, gettext_noop("Scale factor for the time the CD drive takes to deliver each sector."), gettext_noop("1.0 is the nominal 2x data rate and the calibrated value. Above 1.0 slows sustained reads."), MDFNST_FLOAT, "1.0", "0.5", "2.0" },
+  { "pcfx.kbus_arbitration", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("KING K-BUS arbitration."), gettext_noop("Hudson C6272_2 3.2.2: KRAM requests are served BG, HuC6271, SCSI, CPU in that order. With pcfx.kram_cost_model 1: while a RAINBOW (HuC6271) transfer is enabled and every cycle of the KRAM bank it reads is taken by displayed BG fetches, the words of a SCSI DMA into that bank do not reach KRAM, as on a real PC-FX (2026-11-27). With pcfx.kram_cost_model 0: SCSI DMA into, and CPU access to, a bank with no free cycle wait for blanking (the earlier model, not borne out by the console)."), MDFNST_BOOL, "1" },
+  { "pcfx.kbus_wait_clocks", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("CPU clocks charged for a KRAM port access that waits for blanking (pcfx.kram_cost_model 0)."), gettext_noop("Used with pcfx.kbus_arbitration under pcfx.kram_cost_model 0. 34 is 1606 ns, Gameblabla's console figure for a KRAM write with every microprogram slot busy (PCFXemu DIAG12); our console figure is 1259 to 1288 ns."), MDFNST_UINT, "34", "0", "4096" },
+  { "pcfx.kram_cost_model", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("CPU cost of KRAM data-port access."), gettext_noop("1: by the K-BUS cycles in use in the bank accessed, measured on a real PC-FX: a write takes 379 ns with no cycle in use, 463 with 2, 583 to 588 with 4, 797 with 6, 1259 to 1288 with 8; planes hidden by priority use no cycles. Back-to-back IN.H 15.94 to 16.41 clocks with 0 to 3 cycles in use, 25.31 to 25.55 with 4 to 7, 82.50 with 8. 0: the fixed charges pcfx.kram_write_clocks and pcfx.king_io_clocks."), MDFNST_UINT, "1", "0", "1" },
+  { "pcfx.king_io_clocks", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Extra CPU clocks per access to a KING port other than a KRAM data access."), gettext_noop("Measured on a real PC-FX (2026-11-30): back-to-back IN.H from KING status and REG.30 7.24 clocks on the console, the same as every other video chip port, against 7.00 at 0 and 15.00 at 8; back-to-back OUT.H 5.71, against 3.94 at 0 and 11.94 at 8. 0 is stock timing and the closest value. Under pcfx.kram_cost_model 0 it is also charged on KRAM data reads."), MDFNST_UINT, "0", "0", "64" },
+  { "pcfx.king_plane_table", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Show KING BG planes only in combinations the manual lists."), gettext_noop("Hudson C6272_3 Reference a) II lists 25 displayable combinations of planes by colour mode; a 16M or 64K plane is displayed alone. With this on, a combination outside the table shows no KING BG plane, as on a real PC-FX (2026-11-27)."), MDFNST_BOOL, "1" },
   { "pcfx.kram_write_clocks", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Extra CPU clocks per write to KING's KRAM data port."), gettext_noop("Stock timing charges about 4 clocks per back-to-back OUT.H to KRAM; gameblabla measured about 12 on a real PC-FX (PCFXemu DIAG7). 0 is stock timing; 8 brings a write to the measured 12. No measurable effect on Queen of Queens FMV timing."), MDFNST_UINT, "8", "0", "64" },
+  { "pcfx.ram_wait_clocks", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Extra CPU clocks per work RAM data access."), gettext_noop("Measured on a real PC-FX (2026-11-29): LD.W from work RAM 5.1 clocks on the console against 3.0 stock, ST.W 3.0 against 1.0. 0 is stock timing. Instruction fetches are not charged."), MDFNST_UINT, "2", "0", "16" },
+  { "pcfx.ram_row_clocks", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("CPU clocks for a work RAM data access on a new DRAM row."), gettext_noop("Measured on a real PC-FX (2026-11-29): two LD.Ws 512 KB apart 13.2 clocks a turn on the console; 2 with pcfx.ram_wait_clocks 2 gives 13.0. 3 is stock timing. Instruction fetches keep 3."), MDFNST_UINT, "2", "0", "16" },
+  { "pcfx.rom_wait_clocks", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Extra CPU clocks per BIOS ROM data access."), gettext_noop("Measured on a real PC-FX (2026-11-29): LD.H from the BIOS ROM 6.1 clocks on the console against 5.0 stock. 0 is stock timing. Instruction fetches are not charged."), MDFNST_UINT, "1", "0", "16" },
+  { "pcfx.vce_read_clocks", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Extra CPU clocks per HuC6261 port read."), gettext_noop("Measured on a real PC-FX (2026-11-30): back-to-back IN.H from the HuC6261 status 7.24 clocks on the console against 7.00 stock. 0 is stock timing and the closest value."), MDFNST_UINT, "0", "0", "16" },
+  { "pcfx.vdc_write_pace", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("CPU clocks from a HuC6270 VRAM data write until the chip takes the next."), gettext_noop("Measured on a real PC-FX (2026-11-29): back-to-back OUT.H to HuC6270-A VRAM 16.2 clocks a write with the loop on the console (18.6 in burst mode) against 9.0 stock; 15 gives 17.0. A write that comes later than this costs nothing extra. 0 is stock timing (no pacing). Separate from pcfx.vdc_data_write_clocks, a fixed charge on every data-port write."), MDFNST_UINT, "15", "0", "256" },
+  { "pcfx.vdc_read_pace", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("CPU clocks from a HuC6270 VRAM read until the chip has the next word ready."), gettext_noop("Measured on a real PC-FX (2026-11-30): back-to-back IN.H from VRR 23.7 to 24.0 clocks on the console in display, blanking and burst mode, against 7.0 stock; the status register 7.0 on both. A read of VRR, or a write of MARR, starts the fetch of the next word; a read that comes later than the pace costs nothing extra. 0 is stock timing (no pacing)."), MDFNST_UINT, "20", "0", "256" },
+  { "pcfx.interlace_odd_262", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Odd interlaced field 262 lines."), gettext_noop("Measured on a real PC-FX (2026-11-30): in interlace (HuC6261 picture mode 2) the even field runs rasters 0 to 262 and the odd field rasters 0 to 261, 525 lines a frame. Stock runs 263 lines in both. The odd field's display runs to its last raster, so its vertical blanking falls in the even field that follows. 0 is stock."), MDFNST_BOOL, "1" },
+  { "pcfx.satb_dma_clocks", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("HuC6270 clocks a SATB DMA takes."), gettext_noop("Measured on a real PC-FX (2026-11-30): the SATB DMA end flag 4305 to 4320 CPU clocks after the start of vertical blanking on the console, against 4020 to 4050 stock, about 277 CPU clocks or 69 HuC6270 clocks later at the 5 MHz dot clock. 1093 gives 4305 to 4320. 1024 is stock. Measured at the 5 MHz dot clock only."), MDFNST_UINT, "1093", "256", "4096" },
+  { "pcfx.psg_lfo_write_block", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("PSG channel 2 waveform writes ignored while the LFO is held."), gettext_noop("Hudson C6230 2.2.2: channel 2's waveform cannot be written while R09 is 80H or more. On a real PC-FX (2026-11-30) such writes did not happen. 0 is stock (writes taken)."), MDFNST_BOOL, "1" },
+  { "pcfx.psg_volume_steps", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("PSG main volume and balance in even steps."), gettext_noop("Hudson C6230 R01 and R05: about 3 dB a step. Measured on a real PC-FX (2026-11-30): main volume F to 1 and balance F to 1 in steps of 2.9 to 3.5 dB on the left channel. On the right channel the main volume steps below 8 were smaller (2.7 to 1.4 dB). Stock takes 4.5 dB from 9 to 8 and 1.5 dB from 8 to 7 (a table measured on the PC Engine's HuC6280). 1 makes the step from 9 to 8 3 dB and from 8 to 7 3 dB. 0 is stock."), MDFNST_BOOL, "1" },
+  { "pcfx.muldiv_extra_clocks", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Extra CPU clocks per MUL and DIV."), gettext_noop("Measured on a real PC-FX (2026-11-29): MUL 14.0 clocks on the console against 13.0 stock, DIV 39.0 against 38.0. MULU and DIVU not measured and not changed. 0 is stock timing."), MDFNST_UINT, "1", "0", "16" },
+  { "pcfx.field_flag_blanking", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("HuC6261 field flag reads even in vertical blanking."), gettext_noop("Measured on a real PC-FX (2026-11-30): in interlace the status register's field flag (bit 14) holds its field's value on every raster, blanking included, as stock. 1 clears the flag outside lines 22 to 261, which the console does not do. 0 is stock and matches the console."), MDFNST_BOOL, "0" },
+  { "pcfx.vdc_sm_sprite_limit", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("HuC6270 sprite limit from the line's timing."), gettext_noop("Measured on a real PC-FX (2026-11-30): the sprite patterns a line are those that fit in the time the display leaves free on the line, at most 16. Overhead 20 dots in SM 0 to SM 2 and 12 in SM 3; a pattern takes 4 dots in SM 0 and SM 1, 8 in SM 2 and 16 in SM 3. 256 dots at the 5 MHz dot clock: 16, 16, 8 and 4 in SM 0 to SM 3. 272 dots: 12, 12, 6 and 3. 344 dots at 7 MHz: 16, 16, 11 and 6. HDE, HSW and HDS make no difference. Displays wider than those take the 272 and 344 dot figures. 0 is stock (16 in every mode)."), MDFNST_BOOL, "1" },
+  { "pcfx.fpu_operand_timing", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("V810 floating-point instruction times by operand."), gettext_noop("Measured on a real PC-FX (2026-11-30). ADDF.S and SUBF.S 22 clocks, 21 when the exponents differ by more than 24, 28 when the signs make it a subtraction and 11 when the result or an operand is 0. MULF.S 26, or 10 with an operand of 0. CVT.WS 8, or 5 for 0 and 16 for a value larger than 2^24. CVT.SW 14 and TRNC.SW 13, or 8 for 0 or a value of 2^23 or more. CMPF.S unchanged (7). 0 is stock (6 to 12 clocks whatever the operands)."), MDFNST_BOOL, "1" },
+  { "pcfx.movbsu_timing", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("V810 MOVBSU time by length and bit offsets."), gettext_noop("Measured on a real PC-FX (2026-11-30): 32 clocks for a string within one word at source and destination, 41 for two words and 6.25 more for each word after that (78.8 for 256 bits), 2 more when either bit offset is not 0 (43.6 for 32 bits at offsets 3 and 5). 0 is stock (13 clocks for 8 bits, 97 for 256)."), MDFNST_BOOL, "1" },
+  { "pcfx.irq_entry_clocks", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Extra V810 clocks on interrupt entry."), gettext_noop("Measured on a real PC-FX (2026-11-30): a timer interrupt with its handler adds 100.3 to 104.1 clocks to a run on the console and 54.4 stock. 48 brings it to 102.2. 0 is stock."), MDFNST_UINT, "48", "0", "1000" },
+  { "pcfx.king_rst_irq", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("KING SCSI interrupt on a bus reset."), gettext_noop("Hudson C6272_1: a SCSI bus reset sets the SCSI block interrupt, KING status bit 14, which a read of REG.07 clears. On a real PC-FX the bit is set when a program starts after the BIOS's bus reset (2026-11-30: status 4050H, then 0007H after REG.07 is read). 0 is stock (a reset leaves the bit clear)."), MDFNST_BOOL, "1" },
+  { "pcfx.cd_reset_unit_attention", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("CD drive unit attention after a bus reset."), gettext_noop("A bus reset with RST held 25 microseconds or more (the SCSI-2 reset hold time) leaves a unit attention: until REQUEST SENSE, every command but INQUIRY ends in check condition with sense key 6, ASC 29H (SCSI-2 7.9). On a real PC-FX (2026-11-30) TEST UNIT READY after such a reset gave check condition and REQUEST SENSE gave sense key 6, ASC 29H, ASCQ 00H. The BIOS's own reset, RST set and cleared by two writes in a row, left none. Off by default: Tengai Makyo Karakuri Kakutouden (Far East of Eden) stops at a black screen after the BIOS loading screen with it on, and boots and plays with it off. 0 is stock (no unit attention)."), MDFNST_BOOL, "0" },
+  { "pcfx.cd_ahead_sectors", MDFNSF_NOFLAGS, gettext_noop("CD drive read-ahead in sectors."), gettext_noop("After a read the drive goes on reading into its buffer at the disc's rate, up to this many sectors. A later read whose sectors are all in the buffer takes no seek and no spin-up delay. While the drive is still reading ahead, a read a little further on waits for its sectors when that is sooner than a seek. On a real PC-FX (2026-11-30) a read 10 sectors on after 5 to 30 s idle took 6 to 8 ms. 120 is also the drive buffer size, pcfx.cd_buffer_kb 240. 0 is the previous behaviour (no read-ahead)."), MDFNST_UINT, "120", "0", "1024" },
+  { "pcfx.psg_gain_db", MDFNSF_NOFLAGS, gettext_noop("PSG level against CD-DA and ADPCM, in dB."), gettext_noop("Measured on a real PC-FX (2026-11-30): at full volumes the PSG sits 0.9 to 1.3 dB under CD-DA, against 3.3 dB under in stock Mednafen. 2.3 brings it to 1.0. 0 is stock."), MDFNST_FLOAT, "2.3", "-12", "12" },
   { "pcfx.vdc_data_write_clocks", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Extra CPU clocks per write to a VDC data port."), gettext_noop("Added to the stock 2 clocks for writes to the HuC6270 data ports (0x404, 0x504). 0 is stock timing and matches the Queen of Queens VS-screen name dissolve on a real PC-FX; 36 matches its pre-title black holds but slows the dissolve."), MDFNST_UINT, "0", "0", "256" },
   { "pcfx.cd_buffer_kb", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("CD drive read-ahead buffer size in kilobytes."), gettext_noop("240 is calibrated against a real PC-FX capture of Queen of Queens; 64 is stock Mednafen. Save states made with a different size do not restore the drive buffer."), MDFNST_UINT, "240", "16", "1024" },
   { "pcfx.cd_resume_level_kb", MDFNSF_NOFLAGS, gettext_noop("Buffered data level in kilobytes at which the CD drive restarts reading after its buffer filled."), gettext_noop("28 is calibrated against a real PC-FX capture of Queen of Queens. 0 restarts as soon as one sector fits (stock Mednafen)."), MDFNST_UINT, "28", "0", "1024" },
   { "pcfx.cd_resume_ms", MDFNSF_NOFLAGS, gettext_noop("Delay in milliseconds before the CD drive delivers data again after restarting."), gettext_noop("280 is calibrated against a real PC-FX capture of Queen of Queens. 0 is stock Mednafen."), MDFNST_FLOAT, "280", "0", "1000" },
-  { "pcfx.chroma_gain", MDFNSF_NOFLAGS, gettext_noop("Chroma gain applied to the YUV to RGB matrix."), gettext_noop("Above 1.0 trims residual opposite-channel content out of saturated colours, turning bright red into crimson. 1.0 is plain BT.601; 1.1384 is the full limited-range to full-range chroma correction."), MDFNST_FLOAT, "0.96", "0.50", "2.00" },
-  { "pcfx.gamma", MDFNSF_NOFLAGS, gettext_noop("Midtone gamma."), gettext_noop("Below 1.0 pulls midtones down while leaving black and white alone, which makes saturated colours read deeper and richer. 1.0 disables."), MDFNST_FLOAT, "0.97", "0.50", "2.00" },
-  { "pcfx.ntsc", MDFNSF_NOFLAGS, gettext_noop("NTSC video signal simulation."), gettext_noop("Recreates the analog bandwidth limiting and chroma bleed a CRT performs, which fills in hard luma edges rather than merely blurring them. Widens output to 602 pixels, so xscale needs reducing to suit."), MDFNST_ENUM, "off", NULL, NULL, NULL, NULL, NTSCModeList },
-  { "pcfx.ntsc.sharpness", MDFNSF_NOFLAGS, gettext_noop("NTSC edge sharpness."), gettext_noop("Lower values soften hard luma edges, which is what removes stair-stepping on diagonals."), MDFNST_FLOAT, "-0.20", "-2.0", "2.0" },
-  { "pcfx.ntsc.resolution", MDFNSF_NOFLAGS, gettext_noop("NTSC image resolution."), gettext_noop("Lower values reduce horizontal detail, widening edge transitions."), MDFNST_FLOAT, "-0.25", "-2.0", "2.0" },
-  { "pcfx.ntsc.brightness", MDFNSF_NOFLAGS, gettext_noop("NTSC brightness offset."), gettext_noop("The filter costs roughly 5%% brightness; the default compensates for it. Offset from the preset, 0.0 leaves it alone."), MDFNST_FLOAT, "0.05", "-1.0", "1.0" },
-  { "pcfx.ntsc.contrast", MDFNSF_NOFLAGS, gettext_noop("NTSC contrast offset."), nullptr, MDFNST_FLOAT, "0.0", "-1.0", "1.0" },
-  { "pcfx.ntsc.bleed", MDFNSF_NOFLAGS, gettext_noop("NTSC colour bleed."), nullptr, MDFNST_FLOAT, "0.0", "-2.0", "2.0" },
-  { "pcfx.ntsc.fringing", MDFNSF_NOFLAGS, gettext_noop("NTSC colour fringing on brightness changes."), nullptr, MDFNST_FLOAT, "0.0", "-2.0", "2.0" },
-  { "pcfx.ntsc.edge_lo", MDFNSF_NOFLAGS, gettext_noop("NTSC edge gate, lower threshold."), gettext_noop("Local contrast below this gets no edge reconstruction, so the console's own gradient steps are not sharpened into visible bands. Set both thresholds to 0 to filter everything, as before."), MDFNST_UINT, "14", "0", "255" },
-  { "pcfx.ntsc.edge_hi", MDFNSF_NOFLAGS, gettext_noop("NTSC edge gate, upper threshold."), gettext_noop("Local contrast at or above this gets the filter in full. Between the two thresholds it fades in."), MDFNST_UINT, "44", "0", "255" },
+  { "pcfx.chroma_gain", MDFNSF_NOFLAGS, gettext_noop("Chroma gain applied to the YUV to RGB matrix."), gettext_noop("Above 1.0 trims residual opposite-channel content out of saturated colours, turning bright red into crimson. 1.0 is plain BT.601; 1.1384 is the full limited-range to full-range chroma correction. The default 0.93 is fitted to a capture of real hardware."), MDFNST_FLOAT, "0.93", "0.50", "2.00", NULL, KING_ColourSettingChanged },
+  { "pcfx.gamma", MDFNSF_NOFLAGS, gettext_noop("Midtone gamma."), gettext_noop("Below 1.0 pulls midtones down while leaving black and white alone, which makes saturated colours read deeper and richer. 1.0 disables. The default 0.96 is fitted to a capture of real hardware."), MDFNST_FLOAT, "0.96", "0.50", "2.00", NULL, KING_ColourSettingChanged },
   { "pcfx.cdspeed", MDFNSF_EMU_STATE | MDFNSF_UNTRUSTED_SAFE, gettext_noop("Emulated CD-ROM speed."), gettext_noop("Setting the value higher than 2, the default, will decrease loading times in most games by some degree."), MDFNST_UINT, "2", "2", "10" },
 
   { "pcfx.nospritelimit", MDFNSF_NOFLAGS, gettext_noop("Remove 16-sprites-per-scanline hardware limit."), NULL, MDFNST_BOOL, "0" },

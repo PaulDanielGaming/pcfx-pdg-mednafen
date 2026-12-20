@@ -19,10 +19,12 @@
 
 #include <trio/trio.h>
 #include <map>
+#include <atomic>
 
 #include "input.h"
 #include "sound.h"
 #include "video.h"
+#include "menu.h"
 #include "Joystick.h"
 #include "mouse.h"
 #include "keyboard.h"
@@ -1188,6 +1190,9 @@ enum CommandKey
         CK_DEVICE_SELECT11,
         CK_DEVICE_SELECT12,
 
+	CK_TOGGLE_MENU,
+	CK_TOGGLE_SCANLINES,
+
 	_CK_COUNT
 };
 
@@ -1326,6 +1331,9 @@ static const COKE CKeys[_CK_COUNT]	=
         CKEYDEF( "device_select10", "Select virtual device on virtual input port 10", 0, MK_CK_CTRL_SHIFT(0) ),
         CKEYDEF( "device_select11", "Select virtual device on virtual input port 11", 0, MK_CK_CTRL_SHIFT(KP_1) ),
         CKEYDEF( "device_select12", "Select virtual device on virtual input port 12", 0, MK_CK_CTRL_SHIFT(KP_2) ),
+
+	CKEYDEF( "toggle_menu", "Open the built-in menu", CKEYDEF_BYPASSKEYZEROING, MK_CK(F4) ),
+	CKEYDEF( "toggle_scanlines", "Turn scanlines on or off, whichever shader is in use", 0, MK_CK_SHIFT(F4) ),
 };
 #undef CKEYDEF_BYPASSKEYZEROING
 #undef CKEYDEF_DANGEROUS
@@ -1364,11 +1372,23 @@ static void CK_ClearTriggers(void)
 
 static void CK_UpdateState(bool skipckd_tc)
 {
+ // Shift+F4 (toggle_scanlines) contains F4 (toggle_menu).  Letting go of Shift before F4
+ // leaves F4 alone held; that is the end of the Shift+F4 press, not a new F4 press, so the
+ // menu does not open.  Compared against the state before this update.
+ const bool scanlines_was_active = CKeysActive[CK_TOGGLE_SCANLINES];
+
  for(CommandKey i = _CK_FIRST; i < _CK_COUNT; i = (CommandKey)((unsigned)i + 1))
  {
   const bool prev_state = CKeysActive[i];
   const bool cur_state = DTestButtonCombo(CKeysConfig[i], (CKeys[i].BypassKeyZeroing && (!EmuKeyboardKeysGrabbed || i == CK_TOGGLE_GRAB)), CKeys[i].TextInputExit);
   unsigned tmp_ckdelay = ckdelay;
+
+  if(i == CK_TOGGLE_MENU && cur_state && !prev_state && scanlines_was_active)
+  {
+   CKeysActive[i] = true;
+   CKeysPressTime[i] = 0xFFFFFFFF;
+   continue;
+  }
 
   if(CKeys[i].SkipCKDelay || skipckd_tc)
    tmp_ckdelay = 0;
@@ -1730,6 +1750,17 @@ static void CheckCommandKeys(void)
    SendCEvent(CEVT_WANT_EXIT, NULL, NULL);
   }
 
+  if(CK_Check(CK_TOGGLE_MENU))
+  {
+   if(!Video_MenuAvailable())
+    MDFN_Notify(MDFN_NOTICE_STATUS, _("The menu needs the OpenGL video driver (video.driver opengl)."));
+   else if(!MDFNDnetplay && !Netplay_IsTextInput() && !CheatIF_Active() && !Debugger_IsActive())
+    Menu_GT_Open();
+  }
+
+  if(CK_Check(CK_TOGGLE_SCANLINES))
+   Menu_GT_ToggleScanlines();
+
   if(CK_Check(CK_TOGGLE_HELP))
    Help_Toggle();
 
@@ -2081,11 +2112,151 @@ static void CheckCommandKeys(void)
  }
 }
 
+//
+// Built-in menu: one mapping set by a press (see input.h).
+//
+static std::atomic<int> MenuCapState(0);	// 0 idle, 1 starting, 2 waiting for a press, 3 done
+static bool MenuCapCommandKey;
+static bool MenuCapPadOnly;	// the game list's pad navigation: joystick controls only
+static std::string MenuCapResult;
+
+static void MenuCaptureStep(void)
+{
+ const int st = MenuCapState.load(std::memory_order_acquire);
+
+ if(st == 1)
+ {
+  KBMan::Reset_BC_ChangeCheck(MenuCapCommandKey);
+  JoystickManager::Reset_BC_ChangeCheck();
+  MenuCapState.store(2, std::memory_order_release);
+ }
+ else if(st == 2)
+ {
+  ButtConfig bc;
+
+  if((!MenuCapPadOnly && KBMan::Do_BC_ChangeCheck(&bc)) || JoystickManager::Do_BC_ChangeCheck(&bc))
+  {
+   bc.Flags = 0;
+   bc.ANDGroupCont = false;
+   bc.Scale = 4096;
+   MenuCapResult = BCGToString(std::vector<ButtConfig>({ bc }));
+
+   int expected = 2;
+   MenuCapState.compare_exchange_strong(expected, 3, std::memory_order_acq_rel);
+  }
+ }
+}
+
+void Input_MenuCaptureStart(bool command_key, bool pad_only)
+{
+ MenuCapCommandKey = command_key;
+ MenuCapPadOnly = pad_only;
+ MenuCapState.store(1, std::memory_order_release);
+}
+
+void Input_MenuCaptureCancel(void)
+{
+ MenuCapState.store(0, std::memory_order_release);
+}
+
+bool Input_MenuCaptureActive(void)
+{
+ const int st = MenuCapState.load(std::memory_order_acquire);
+
+ return st == 1 || st == 2;
+}
+
+bool Input_MenuCaptureTake(std::string* mapping)
+{
+ if(MenuCapState.load(std::memory_order_acquire) != 3)
+  return false;
+
+ *mapping = MenuCapResult;
+ MenuCapState.store(0, std::memory_order_release);
+
+ return true;
+}
+
+//
+// The game list's pad navigation (menu.nav.*): joystick controls only, read in
+// the game list (main thread, no game).  Bits 0 to 6 of the result are the
+// actions pressed since the last call, bits 8 to 14 the actions held, in the
+// order of Input_MenuNav.
+//
+static const char* const MenuNavSettings[MENU_NAV_COUNT] =
+{
+ "menu.nav.up", "menu.nav.down", "menu.nav.page_up", "menu.nav.page_down",
+ "menu.nav.folder_previous", "menu.nav.folder_next", "menu.nav.start",
+};
+
+uint32 Input_MenuNavPoll(void)
+{
+ static std::vector<ButtConfig> bcg[MENU_NAV_COUNT];
+ static std::string str[MENU_NAV_COUNT];
+ static bool prev[MENU_NAV_COUNT];
+ static bool str_set[MENU_NAV_COUNT];
+ uint32 ret = 0;
+
+ if(CurGame || Input_MenuCaptureActive())
+  return 0;
+
+ JoystickManager::UpdateJoysticks();
+
+ for(unsigned i = 0; i < MENU_NAV_COUNT; i++)
+ {
+  const std::string s = MDFN_GetSettingS(MenuNavSettings[i]);
+
+  if(!str_set[i] || s != str[i])
+  {
+   StringToBCG(&bcg[i], s.c_str());
+   str[i] = s;
+   str_set[i] = true;
+  }
+
+  const bool now = !bcg[i].empty() && DTestButton(bcg[i], false);
+
+  if(now && !prev[i])
+   ret |= 1U << i;
+  if(now)
+   ret |= 1U << (8 + i);
+
+  prev[i] = now;
+ }
+
+ return ret;
+}
+
+void Input_MenuCaptureLauncherStep(void)
+{
+ if(CurGame || !Input_MenuCaptureActive())
+  return;
+
+ // Keyboards and joysticks only: the mouse code needs a game's video.
+ KBMan::UpdateKeyboards();
+ JoystickManager::UpdateJoysticks();
+ MenuCaptureStep();
+}
+
 void Input_Update(bool VirtualDevicesOnly, bool UpdateRapidFire)
 {
  static unsigned int rapid=0;
 
  UpdatePhysicalDeviceState();
+
+ // While the menu waits for a press, the press goes to the menu only: no
+ // command key acts and the emulated devices keep their last state.  A key
+ // still held when the capture ends sets off no command until it is released
+ // and pressed again.
+ if(Input_MenuCaptureActive())
+ {
+  MenuCaptureStep();
+  DoKeyStateZeroing();
+  CK_UpdateState(false);
+  for(unsigned i = 0; i < _CK_COUNT; i++)
+   CKeysPressTime[i] = 0xFFFFFFFF;
+  CK_ClearTriggers();
+  return;
+ }
 
  DoKeyStateZeroing();	// Call before CheckCommandKeys()
 
@@ -2328,6 +2499,33 @@ void Input_GameLoaded(MDFNGI *gi)
  }
  //
  //
+ CalcWMInputBehavior();
+}
+
+// Built-in menu: a button mapping or hotkey changed while a game runs.  Reads
+// them all from the settings again.  Game thread.
+void Input_ReloadMappings(void)
+{
+ if(!CurGame)
+  return;
+
+ for(int x = 0; x < _CK_COUNT; x++)
+ {
+  const char* const sname = CKeys[x].setting_name;
+
+  StringToBCG(&CKeysConfig[x], MDFN_GetSettingS(sname).c_str(), MDFNI_GetSettingDefault(sname).c_str());
+
+  // A hotkey just set is usually still held down: count it as already
+  // pressed, so it acts on the next press, not on this one.
+  CKeysActive[x] = DTestButtonCombo(CKeysConfig[x], (CKeys[x].BypassKeyZeroing && (!EmuKeyboardKeysGrabbed || x == CK_TOGGLE_GRAB)), CKeys[x].TextInputExit);
+  CKeysPressTime[x] = 0xFFFFFFFF;
+ }
+
+ for(size_t p = 0; p < CurGame->PortInfo.size(); p++)
+  for(auto& bic : PIDC[p].BIC)
+   if(bic.SettingName && bic.IDII)
+    StringToBCG(&bic.BC, MDFN_GetSettingS(bic.SettingName).c_str(), MDFNI_GetSettingDefault(bic.SettingName).c_str(), (bic.IDII->Type == IDIT_POINTER_X || bic.IDII->Type == IDIT_POINTER_Y));
+
  CalcWMInputBehavior();
 }
 

@@ -64,6 +64,22 @@ class VDC
 	// Default false.
 	void SetUnlimitedSprites(const bool nospritelimit);
 
+	// Sprite patterns a line from the line's timing, off by default (16 a line).  Needs the line length from
+	// SetLineQuarterDots().  Measured on a real PC-FX (2026-11-30):
+	// the patterns that fit in the time the display leaves free, (line - display - overhead) / time a pattern, at most
+	// 16.  Display (HDW + 1) * 8 dots.  Overhead 20 dots in SM 0 to SM 2 and 12 in SM 3 (MWR bits 2-3).  A pattern takes
+	// 4 dots in SM 0 and SM 1, 8 in SM 2 and 16 in SM 3.  HDE, HSW and HDS made no difference.  Displays wider than the
+	// widest measured (272 dots at the 5 MHz dot clock, 344 at 7 MHz) take the widest measured figures.
+	void SetSMSpriteLimits(const bool on);
+
+	// Line length in quarter dots, for SetSMSpriteLimits(): 1365 at the 5 MHz dot clock, 1820 at 7 MHz, 0 unknown
+	// (no limit from the line's timing).
+	void SetLineQuarterDots(const uint32 quarter_dots);
+
+	// HuC6270 clocks a SATB DMA takes.  Default 1024.  Measured on a real PC-FX (2026-11-30): the end flag about 277 CPU clocks later than with 1024, 69 HuC6270 clocks at the 5 MHz dot
+	// clock (1093).
+	void SetSATDMAClocks(const int32 clocks);
+
 	// The VRAM size is specified in 16-bit words.  Default 65536.
 	// Reset() should be called after changing this setting, otherwise things may be broken.
 	void SetVRAMSize(const uint32 par_VRAM_size);
@@ -535,6 +551,9 @@ class VDC
 	uint32 userle; // User layer enable.
 	bool boundbox_enable;
 	bool unlimited_sprites;
+	bool sm_sprite_limits;	// see SetSMSpriteLimits()
+	uint32 line_quarter_dots;	// see SetLineQuarterDots()
+	int32 sat_dma_clocks;	// see SetSATDMAClocks()
 
 	int active_sprites;
 	SPRLE SpriteList[64 * 2]; // (see unlimited_sprites option, *2 to accommodate 32-pixel-width sprites ) //16];

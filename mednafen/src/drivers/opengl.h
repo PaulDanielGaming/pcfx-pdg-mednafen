@@ -143,6 +143,52 @@ typedef void GLAPIENTRY (*glDetachObjectARB_Func)(GLhandleARB, GLhandleARB);
 
 typedef void GLAPIENTRY (*glGetObjectParameterivARB_Func)(GLhandleARB, GLenum, GLint *);
 
+// Framebuffer objects (OpenGL 3.0 core, or GL_EXT_framebuffer_object), used by multi-pass shaders.
+// The core and EXT entry points share signatures and enum values.
+typedef void GLAPIENTRY (*glGenFramebuffers_Func)(GLsizei, GLuint *);
+typedef void GLAPIENTRY (*glDeleteFramebuffers_Func)(GLsizei, const GLuint *);
+typedef void GLAPIENTRY (*glBindFramebuffer_Func)(GLenum, GLuint);
+typedef void GLAPIENTRY (*glFramebufferTexture2D_Func)(GLenum, GLenum, GLenum, GLuint, GLint);
+typedef GLenum GLAPIENTRY (*glCheckFramebufferStatus_Func)(GLenum);
+
+#ifndef GL_FRAMEBUFFER
+ #define GL_FRAMEBUFFER 0x8D40
+#endif
+#ifndef GL_COLOR_ATTACHMENT0
+ #define GL_COLOR_ATTACHMENT0 0x8CE0
+#endif
+#ifndef GL_FRAMEBUFFER_COMPLETE
+ #define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#endif
+
+// Entry points and enums the CRT shader presets need (OpenGL 3.0).
+typedef void GLAPIENTRY (*glUniformMatrix4fvARB_Func)(GLint, GLsizei, GLboolean, const GLfloat*);
+typedef void GLAPIENTRY (*glUniform1ui_Func)(GLint, GLuint);
+typedef void GLAPIENTRY (*glBindAttribLocationARB_Func)(GLhandleARB, GLuint, const GLcharARB*);
+typedef void GLAPIENTRY (*glBindFragDataLocation_Func)(GLuint, GLuint, const GLchar*);
+typedef void GLAPIENTRY (*glVertexAttrib2fARB_Func)(GLuint, GLfloat, GLfloat);
+typedef void GLAPIENTRY (*glVertexAttrib4fARB_Func)(GLuint, GLfloat, GLfloat, GLfloat, GLfloat);
+typedef void GLAPIENTRY (*glGenerateMipmap_Func)(GLenum);
+
+#ifndef GL_RGBA16F
+ #define GL_RGBA16F 0x881A
+#endif
+#ifndef GL_RGBA32F
+ #define GL_RGBA32F 0x8814
+#endif
+#ifndef GL_SRGB8_ALPHA8
+ #define GL_SRGB8_ALPHA8 0x8C43
+#endif
+#ifndef GL_CLAMP_TO_BORDER
+ #define GL_CLAMP_TO_BORDER 0x812D
+#endif
+#ifndef GL_MIRRORED_REPEAT
+ #define GL_MIRRORED_REPEAT 0x8370
+#endif
+#ifndef GL_OBJECT_LINK_STATUS_ARB
+ #define GL_OBJECT_LINK_STATUS_ARB 0x8B82
+#endif
+
 #include "shader.h"
 
 class OpenGL_Blitter
@@ -243,6 +289,20 @@ class OpenGL_Blitter
  glDetachObjectARB_Func p_glDetachObjectARB;
  glGetObjectParameterivARB_Func p_glGetObjectParameterivARB;
 
+ glGenFramebuffers_Func p_glGenFramebuffers;
+ glDeleteFramebuffers_Func p_glDeleteFramebuffers;
+ glBindFramebuffer_Func p_glBindFramebuffer;
+ glFramebufferTexture2D_Func p_glFramebufferTexture2D;
+ glCheckFramebufferStatus_Func p_glCheckFramebufferStatus;
+
+ glUniformMatrix4fvARB_Func p_glUniformMatrix4fvARB;
+ glUniform1ui_Func p_glUniform1ui;
+ glBindAttribLocationARB_Func p_glBindAttribLocationARB;
+ glBindFragDataLocation_Func p_glBindFragDataLocation;
+ glVertexAttrib2fARB_Func p_glVertexAttrib2fARB;
+ glVertexAttrib4fARB_Func p_glVertexAttrib4fARB;
+ glGenerateMipmap_Func p_glGenerateMipmap;
+
  uint32 MaxTextureSize;		// Maximum power-of-2 texture width/height(we assume they're the same, and if they're not, this is set to the lower value of the two)
  bool SupportNPOT; 		// True if the OpenGL implementation supports non-power-of-2-sized textures
  bool SupportARBSync;
@@ -264,6 +324,7 @@ class OpenGL_Blitter
  uint32 DummyBlackSize;
 
  friend class OpenGL_Blitter_Shader;
+ friend class CRT_Chain;
 };
 
 #endif

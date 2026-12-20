@@ -30,7 +30,7 @@ void RAINBOW_Write16(uint32 A, uint16 V);
 
 void RAINBOW_ForceTransferReset(void);
 void RAINBOW_SwapBuffers(void);
-void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip);
+void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock);
 
 int RAINBOW_FetchRaster(uint32 *, uint32 layer_or, uint32 *palette_ptr);
 void RAINBOW_StateAction(StateMem *sm, const unsigned load, const bool data_only);

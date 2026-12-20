@@ -445,28 +445,36 @@ void OpenGL_Blitter::Blit(const MDFN_Surface *src_surface, const MDFN_Rect *src_
 
  p_glTexSubImage2D(GL_TEXTURE_2D, 0, tex_src_rect.x, tex_src_rect.y, tex_src_rect.w, tex_src_rect.h, PixelFormat, PixelType, src_pixies);
 
- //
- // Draw texture
- //
+ if(shader && shader->IsCRT())
+ {
+  // The CRT presets draw every pass themselves, the last one into dest_rect.
+  shader->RunCRT(textures[0], tex_src_rect.w, tex_src_rect.h, tmpwidth, tmpheight, dest_rect);
+ }
+ else
+ {
+  //
+  // Draw texture
+  //
 #ifdef MDFN_TRIANGLE_STRIP_TEST
- p_glBegin(GL_TRIANGLE_STRIP);
+  p_glBegin(GL_TRIANGLE_STRIP);
 #else
- p_glBegin(GL_QUADS);
+  p_glBegin(GL_QUADS);
 #endif
 
- if(UsingIP == VIDEOIP_LINEAR_X || UsingIP == VIDEOIP_LINEAR_Y)	// Linear interpolation, on one axis
- {
-  DrawLinearIP(UsingIP, rotated, &tex_src_rect, dest_rect, tmpwidth, tmpheight);
- }
- else	// Regular bilinear or no interpolation.
- {
-  DrawQuad(src_coords, dest_coords);
- }
+  if(UsingIP == VIDEOIP_LINEAR_X || UsingIP == VIDEOIP_LINEAR_Y)	// Linear interpolation, on one axis
+  {
+   DrawLinearIP(UsingIP, rotated, &tex_src_rect, dest_rect, tmpwidth, tmpheight);
+  }
+  else	// Regular bilinear or no interpolation.
+  {
+   DrawQuad(src_coords, dest_coords);
+  }
 
- p_glEnd();
+  p_glEnd();
 
- if(shader)
-  shader->ShaderEnd();
+  if(shader)
+   shader->ShaderEnd();
+ }
 
  if(using_scanlines && (dest_rect->h + (InterlaceField >= 0)) > original_src_rect->h)
  {
@@ -654,6 +662,20 @@ OpenGL_Blitter::OpenGL_Blitter(int scanlines, ShaderType pixshader, const Shader
  DummyBlack = NULL;
  DummyBlackSize = 0;
 
+ p_glGenFramebuffers = NULL;
+ p_glDeleteFramebuffers = NULL;
+ p_glBindFramebuffer = NULL;
+ p_glFramebufferTexture2D = NULL;
+ p_glCheckFramebufferStatus = NULL;
+
+ p_glUniformMatrix4fvARB = NULL;
+ p_glUniform1ui = NULL;
+ p_glBindAttribLocationARB = NULL;
+ p_glBindFragDataLocation = NULL;
+ p_glVertexAttrib2fARB = NULL;
+ p_glVertexAttrib4fARB = NULL;
+ p_glGenerateMipmap = NULL;
+
  gl_screen_w = 0;
  gl_screen_h = 0;
 
@@ -778,6 +800,48 @@ OpenGL_Blitter::OpenGL_Blitter(int scanlines, ShaderType pixshader, const Shader
   LFG(glDetachObjectARB);
 
   LFG(glGetObjectParameterivARB);
+
+  if(ShaderIsCRT(pixshader))
+  {
+   static const char* const fbo_names[2][5] =
+   {
+    { "glGenFramebuffers", "glDeleteFramebuffers", "glBindFramebuffer", "glFramebufferTexture2D", "glCheckFramebufferStatus" },
+    { "glGenFramebuffersEXT", "glDeleteFramebuffersEXT", "glBindFramebufferEXT", "glFramebufferTexture2DEXT", "glCheckFramebufferStatusEXT" },
+   };
+   int fbo_set = -1;
+
+   if(version_h >= 0x0300 || CheckExtension(extensions, "GL_ARB_framebuffer_object"))
+    fbo_set = 0;
+   else if(CheckExtension(extensions, "GL_EXT_framebuffer_object"))
+    fbo_set = 1;
+
+   if(fbo_set >= 0)
+   {
+    p_glGenFramebuffers = (glGenFramebuffers_Func)SDL_GL_GetProcAddress(fbo_names[fbo_set][0]);
+    p_glDeleteFramebuffers = (glDeleteFramebuffers_Func)SDL_GL_GetProcAddress(fbo_names[fbo_set][1]);
+    p_glBindFramebuffer = (glBindFramebuffer_Func)SDL_GL_GetProcAddress(fbo_names[fbo_set][2]);
+    p_glFramebufferTexture2D = (glFramebufferTexture2D_Func)SDL_GL_GetProcAddress(fbo_names[fbo_set][3]);
+    p_glCheckFramebufferStatus = (glCheckFramebufferStatus_Func)SDL_GL_GetProcAddress(fbo_names[fbo_set][4]);
+   }
+
+   if(!p_glGenFramebuffers || !p_glDeleteFramebuffers || !p_glBindFramebuffer || !p_glFramebufferTexture2D || !p_glCheckFramebufferStatus)
+    throw MDFN_Error(0, _("Multi-pass shaders need framebuffer objects (OpenGL 3.0, GL_ARB_framebuffer_object or GL_EXT_framebuffer_object), which this OpenGL implementation does not provide."));
+  }
+
+  if(ShaderIsCRT(pixshader))
+  {
+   // GLSL 1.30, float render targets, unsigned uniforms and glGenerateMipmap all come with 3.0.
+   if(version_h < 0x0300)
+    throw MDFN_Error(0, _("The CRT shaders need OpenGL 3.0 or newer; this OpenGL implementation reports version %s."), version);
+
+   LFG(glUniformMatrix4fvARB);
+   LFG(glUniform1ui);
+   LFG(glBindAttribLocationARB);
+   LFG(glBindFragDataLocation);
+   LFG(glVertexAttrib2fARB);
+   LFG(glVertexAttrib4fARB);
+   LFG(glGenerateMipmap);
+  }
 
   shader = new OpenGL_Blitter_Shader(this, pixshader, shader_params);
   SupportNPOT = 0; 	 // Our pixel shaders don't work right with NPOT textures(for them to do so would probably necessitate rewriting them to use texelFetch)

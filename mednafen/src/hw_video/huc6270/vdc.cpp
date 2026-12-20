@@ -664,7 +664,7 @@ int32 VDC::Run(int32 clocks, uint16 *pixels, bool skip)
     {
         SATBPending = 0;
 
-        sat_dma_counter = 1024;
+        sat_dma_counter = sat_dma_clocks;
 
         if(DVSSR > (VRAM_Size - 0x100))
          VDC_UNDEFINED("Unmapped VRAM DVSSR DMA read");
@@ -1027,7 +1027,31 @@ void VDC::FetchSpriteData(void)
 {
  active_sprites = 0;
 
- // First, grab the up to 16 sprites.
+ // Sprite patterns a line: 16, or with SetSMSpriteLimits() on and the line length set (SetLineQuarterDots()), the
+ // patterns that fit in the time the display leaves free on the line, at most 16 (see vdc.h).
+ int sprite_limit = 16;
+ if(sm_sprite_limits && line_quarter_dots)
+ {
+  static const int32 overhead_q[4] = { 80, 80, 80, 48 };	// 20, 20, 20, 12 dots
+  static const int32 pattern_q[4] = { 16, 16, 32, 64 };	// 4, 4, 8, 16 dots a pattern
+  const unsigned sm = (MWR_cache >> 2) & 3;
+  const int32 disp_q_max = (line_quarter_dots > 1365) ? 344 * 4 : 272 * 4;	// widest displays measured
+  int32 disp_q = (HDW_cache + 1) * 8 * 4;
+  int32 fit;
+
+  if(disp_q > disp_q_max)
+   disp_q = disp_q_max;
+
+  fit = ((int32)line_quarter_dots - disp_q - overhead_q[sm]) / pattern_q[sm];
+
+  if(fit < 0)
+   fit = 0;
+
+  if(fit < sprite_limit)
+   sprite_limit = fit;
+ }
+
+ // First, grab the sprites, up to the limit.
  for(int i = 0; i < 64; i++)
  {
   int16 y = (SAT[i * 4 + 0] & 0x3FF) - 0x40;
@@ -1048,7 +1072,7 @@ void VDC::FetchSpriteData(void)
 
    breepbreep:
 
-   if(active_sprites == 16)
+   if(active_sprites == sprite_limit)
    {
     if(CR & 0x2)
     {
@@ -1149,7 +1173,7 @@ void VDC::FetchSpriteData(void)
   }
  }
 
- sprite_cg_fetch_counter = ((active_sprites < 16) ? active_sprites : 16) * 4;
+ sprite_cg_fetch_counter = ((active_sprites < sprite_limit) ? active_sprites : sprite_limit) * 4;
 }
 
 void VDC::DrawSprites(uint16 *target, int enabled, int boundbox_enabled)
@@ -1823,6 +1847,15 @@ int32 VDC::Reset(void)
  HPhaseCounter = 1;
  VPhaseCounter = 1;
 
+ // HNextEvent was never set before the first HSync(), so the first Run() switched on
+ // whatever the heap held; a value with no case (e.g. HPHASE_LATCH_VBL) left
+ // HPhaseCounter at 0 and hung the emulation thread at power-on.  HPHASE_HDS is the
+ // value zeroed memory gave, the path every working start-up already took.
+ HNextEvent = HPHASE_HDS;
+
+ // Also unset until the first VSYNC; 0 is again what zeroed memory gave.
+ Scanline_from_VSYNC = 0;
+
  sprite_cg_fetch_counter = 0;
 
  mystery_counter = 0;
@@ -1838,6 +1871,9 @@ int32 VDC::Reset(void)
 VDC::VDC()
 {
  SetUnlimitedSprites(false);
+ SetSMSpriteLimits(false);
+ SetLineQuarterDots(0);
+ SetSATDMAClocks(1024);
  SetVRAMSize(65536);
  userle = ~0;
  boundbox_enable = false;
@@ -1852,6 +1888,21 @@ VDC::VDC()
 void VDC::SetUnlimitedSprites(const bool nospritelimit)
 {
  unlimited_sprites = nospritelimit;
+}
+
+void VDC::SetSMSpriteLimits(const bool on)
+{
+ sm_sprite_limits = on;
+}
+
+void VDC::SetLineQuarterDots(const uint32 quarter_dots)
+{
+ line_quarter_dots = quarter_dots;
+}
+
+void VDC::SetSATDMAClocks(const int32 clocks)
+{
+ sat_dma_clocks = clocks;
 }
 
 void VDC::SetVRAMSize(const uint32 par_VRAM_Size)

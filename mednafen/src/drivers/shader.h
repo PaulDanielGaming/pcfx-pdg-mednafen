@@ -2,6 +2,7 @@
 #define __MDFN_DRIVERS_SHADER_H
 
 #include <map>
+#include <string>
 
 enum ShaderType
 {
@@ -17,7 +18,17 @@ enum ShaderType
         SHADER_IPYNOTXSHARPER,
 
 	SHADER_GOAT,
+
+
+	// CRT presets (shader_crt.inc), in the order of CRT_Presets[].
+	SHADER_CRT_GUEST_NTSC,
+	SHADER_CRT_GUEST,
+	SHADER_CRT_GUEST_HD,
+	SHADER_CRT_EASYMODE,
+	SHADER_CRT_BEANS,
 };
+
+static INLINE bool ShaderIsCRT(ShaderType t) { return t >= SHADER_CRT_GUEST_NTSC && t <= SHADER_CRT_BEANS; }
 
 struct ShaderParams
 {
@@ -34,9 +45,22 @@ struct ShaderParams
 	unsigned goat_pat;
 	bool goat_slen;
 	bool goat_fprog;
+
+	// Parameter overrides for the selected CRT preset, "name=value" pairs separated by spaces or
+	// commas (the *.shader.crt_*.params settings).  Empty keeps the preset's own values.
+	std::string crt_params;
 };
 
+// Setting-name stems of the CRT presets, in ShaderType order from SHADER_CRT_GUEST_NTSC.
+static const char* const CRT_PresetNames[] = { "crt_guest_ntsc", "crt_guest", "crt_guest_hd", "crt_easymode", "crt_beans" };
+
+// Each preset's parameters with the build's calibrated defaults (built-in menu).
+unsigned CRT_PresetParamCount(unsigned which);
+const char* CRT_PresetParamName(unsigned which, unsigned index);
+float CRT_PresetParamDefault(unsigned which, unsigned index);
+
 class OpenGL_Blitter;
+class CRT_Chain;
 class OpenGL_Blitter_Shader
 {
  public:
@@ -48,6 +72,10 @@ class OpenGL_Blitter_Shader
  void ShaderEnd(void);
  bool ShaderNeedsBTIP(void);
  bool ShaderNeedsProperIlace(void);
+
+ // CRT presets run their whole pass chain, including the draw into dest_rect, from RunCRT().
+ bool IsCRT(void) const { return ShaderIsCRT(OurType); }
+ void RunCRT(GLuint src_tex, unsigned w, unsigned h, unsigned tw, unsigned th, const MDFN_Rect* dest_rect);
 
  private:
 
@@ -71,6 +99,8 @@ class OpenGL_Blitter_Shader
 
  void UpdateGoatMask(const unsigned rotated);
  unsigned GoatMaskLastRot;
+
+ CRT_Chain* CRT;
 };
 
 #endif

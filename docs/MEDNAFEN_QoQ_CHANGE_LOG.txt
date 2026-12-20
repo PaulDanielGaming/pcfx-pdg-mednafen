@@ -1,28 +1,62 @@
 ================================================================
-Mednafen PC-FX : change log for the Queen of Queens build
-               : Paul Daniel
-               : last updated 2026-11-22
+PC-FX PDG Mednafen : change log
+                   : Paul Daniel
+                   : last updated 2026-12-20
 ================================================================
 
-  Five improvements, across four files plus one added library,
-  and a timing calibration against real hardware (November
-  2026). Everything else is stock.
+  Five improvements, across four files and the OpenGL driver,
+  a timing calibration against real hardware and a set of
+  console-measured drive, KING and K-BUS models (November
+  2026), with CPU, port, video, sound and drive timing based
+  on real hardware measurements. Everything else is stock.
 
       1. confetti bar repair            rainbow.cpp
       2. CD seek latency between clips  scsicd.cpp + pcfx.cpp
       3. grey block fix                 rainbow.cpp
       4. colour approximation fix       king.cpp
-      5. NTSC signal simulation         king.cpp + ntsc/
+      5. display: smoothing and five    drivers/shader.cpp,
+         CRT presets                    opengl.cpp, video.cpp
+                                        (replace the NTSC
+                                        simulation, Dec 2026)
       6. hardware timing calibration    scsicd.cpp, v810/,
                                         pcfx.cpp, timer.cpp,
                                         king.cpp, io-handler.inc,
                                         mem-handler.inc
+      7. console-measured drive, KING   scsicd.cpp, king.cpp,
+         and K-BUS timing               king.h, pcfx.cpp,
+                                        io-handler.inc
+      8. console-measured CPU and       v810/, huc6270/vdc.*,
+         video timing                   pcfx.cpp, king.cpp,
+                                        mem-handler.inc,
+                                        io-handler.inc
+      9. console-measured port,         pcfx.cpp, king.cpp,
+         video and sound timing         king.h, io-handler.inc,
+                                        mem-handler.inc,
+                                        huc6270/vdc.*,
+                                        pce_psg/pce_psg.*,
+                                        soundbox.cpp
+     10. console-measured CPU,          v810/, huc6270/vdc.*,
+         video, sound and drive         king.cpp, king.h,
+         timing                         scsicd.cpp,
+                                        soundbox.cpp, pcfx.cpp
+     11. power-on hang fix              huc6270/vdc.cpp
+     12. built-in menu and game list    drivers/menu.cpp,
+                                        imgui_gl.cpp, imgui/,
+                                        main.cpp, video.cpp,
+                                        input.cpp, king.cpp,
+                                        pcfx.cpp
 
   The seek latency derives from David Shadoff's PC Engine CD
   work — it reuses the existing get_pce_cd_seek_ms model. Two
   of the calibration changes are ported from Sauce's PCFXemu
   (gameblabla), one resting on a hardware measurement by David
-  Shadoff. Section 8 has the details.
+  Shadoff. Section 8 has the details. Section 9 covers item 7,
+  section 10 item 8, section 11 item 9 and section 12 item 10.
+  Section 18 covers item 11, section 19 item 12.
+  Sections 15 to 17 and 25 to 28 cover item 5, section 29 the
+  Windows program, section 30 the capture decoding; section 15
+  also covers the colour recalibration. RAVU (section 15) was
+  removed on Dec 9 2026 (section 25).
 
 ================================================================
 1. rainbow.cpp — CONFETTI REPAIR                    (frozen v20)
@@ -49,7 +83,9 @@ Mednafen PC-FX : change log for the Queen of Queens build
         size (starvation)
     Repair by repeating that strip from the previous frame.
     Repairs are grouped into contiguous runs, absorbing gaps of
-    up to two columns. Noise floor is 60.
+    up to two columns. Noise floor is 60. Since Dec 6 2026 a
+    luma-noisy column also needs chroma noise of 16 or more
+    (section 14).
 
   WHY REPEAT RATHER THAN RECONSTRUCT
     No reconstruction avoids looking unnatural, and real PC-FX
@@ -309,8 +345,12 @@ Mednafen PC-FX : change log for the Queen of Queens build
     that touches all menus, text and sprites everywhere.
 
 ================================================================
-6. king.cpp + ntsc/ — NTSC SIGNAL SIMULATION
+6. king.cpp + ntsc/ — NTSC SIGNAL SIMULATION (REMOVED Dec 2026)
 ----------------------------------------------------------------
+  STATUS
+    Removed 2026-12-06 with its library and its nine settings.
+    Replaced by the RAVU upscale (section 15). Kept as a record.
+
   PROBLEM
     240p PC-FX content looks harsh on a modern display. The worst
     case is Manami Toyota's long black hair against a light
@@ -428,8 +468,10 @@ Mednafen PC-FX : change log for the Queen of Queens build
   that matters — a change that improves one colour by wrecking
   another. The face has red, blue and skintone together.
 
-  DEFAULTS (November 2026)
+  DEFAULTS (November 2026, superseded)
     chroma_gain 0.96, gamma 0.97, set by side-by-side viewing.
+    Recalibrated in December 2026 against the hardware capture
+    to chroma_gain 0.93, gamma 0.96 (section 15).
     The earlier 1.08 / 0.85 read too heavy. Red stays clearly
     stronger than stock Mednafen (chroma 66 against 59 on Aja
     Kong's singlet).
@@ -489,12 +531,1505 @@ Mednafen PC-FX : change log for the Queen of Queens build
     QoQ); a fixed per-command latency (fits as negative).
 
 ================================================================
+9. CONSOLE-MEASURED DRIVE, KING AND K-BUS TIMING (Nov 27-28 2026)
+----------------------------------------------------------------
+  REFERENCE
+    Real hardware measurements; Hudson's HuC6272 manual
+    (C6272_2, C6272_3); the Queen of Queens console capture of
+    section 8.
+
+  CHANGES
+    - Seek model 1 (pcfx.cd_seek_model, default 1): the PC
+      Engine curve gives only the distance; the time comes from
+      a table of console figures (scsicd.cpp). Rows for
+      2,000 to 21,000 sectors fitted to the Queen of Queens load
+      gaps.
+    - KING port access cost (pcfx.king_io_clocks, default 8).
+    - KRAM access charged by the K-BUS cycles in use in the
+      bank (pcfx.kram_cost_model, default 1).
+    - K-BUS arbitration (pcfx.kbus_arbitration, default 1): a
+      SCSI DMA's words do not reach KRAM while a RAINBOW
+      transfer reads the same bank and that bank has all 8
+      cycles in use.
+    - Plane combinations outside the manual's table show no
+      KING plane (pcfx.king_plane_table, default 1).
+    - Test logs: PCFX_DRIVE_LOG, PCFX_LUMA_LOG, PCFX_PLANE_LOG.
+
+  2026-11-28 CORRECTIONS
+    king_io_clocks 14 -> 8. At 14 the Queen of Queens disc A
+    boot load ran 12.687 s (console 11.484 s): the loader reads
+    a status port and a data port for every byte and falls
+    behind the drive above 8.
+    Load-gap rows refitted after re-measuring all nine Queen of
+    Queens loads with the drive log. The Disc B match load was
+    +0.164 s (disc A only had been rechecked). Rows now forward
+    {285, 215} {592, 240}, backward {274, 228} {530, 582},
+    chosen for the smallest worst-case error with the fewest
+    changes.
+
+  RESULT (Queen of Queens, default settings, seconds; spin-up
+  normalised to the console idle time)
+    Disc A boot              11.484 console   11.584   +0.100
+    Disc B boot              11.634           11.533   -0.101
+    Disc A title to menu      1.616            1.626   +0.010
+    Disc B title to menu 1    0.833            0.786   -0.047
+    Disc B title to menu 2    0.883            0.786   -0.097
+    Disc B Scenario start     2.533            2.448   -0.085
+    Disc B intro end          1.367            1.320   -0.047
+    Disc A match load        14.083           14.167   +0.084
+    Disc B match load        10.717           10.815   +0.098
+    Disc A entrance clip     11.116           11.166   +0.050
+    Disc B entrance clip     11.183           11.149   -0.034
+    Disc B Scenario intro parts 23.936 / 20.844 (console
+    23.950 / 20.883).
+    The console's Disc B boot is 0.150 s longer than its Disc A
+    boot with shorter seeks; no seek table brings both closer
+    than about 0.10 s.
+
+================================================================
+10. CONSOLE-MEASURED CPU AND VIDEO TIMING (Nov 29 2026)
+----------------------------------------------------------------
+  REFERENCE
+    Real hardware measurements. README section 8.
+
+  CHANGES (each default is the console's figure; the stock
+  value restores stock behaviour)
+    - Work RAM data access cost (pcfx.ram_wait_clocks 2,
+      pcfx.ram_row_clocks 2; pcfx.cpp). Instruction fetches are
+      not charged.
+    - BIOS ROM data access cost (pcfx.rom_wait_clocks 1;
+      mem-handler.inc).
+    - HuC6261 read cost (pcfx.vce_read_clocks 1;
+      io-handler.inc).
+    - HuC6270 VRAM write pace (pcfx.vdc_write_pace 15;
+      pcfx.cpp): a VRAM data write waits until 15 clocks after
+      the previous one.
+    - MUL and DIV one clock longer (pcfx.muldiv_extra_clocks 1;
+      v810/). Virtual Boy unaffected.
+    - HuC6261 field flag reads 0 in vertical blanking
+      (pcfx.field_flag_blanking 1; king.cpp).
+    - HuC6270 sprite limits of 8 a line in SM 2 and 4 in SM 3
+      at the standard 256-dot setting (pcfx.vdc_sm_sprite_limit
+      1; huc6270/vdc.cpp). PC Engine unaffected.
+
+  RESULT (Queen of Queens, default settings, seconds; spin-up
+  normalised to the console idle time; before = 2026-11-28)
+                             console  before   now      error
+    Disc A boot              11.484   11.584   11.567   +0.083
+    Disc B boot              11.634   11.534   11.517   -0.117
+    Disc A title to menu      1.616    1.626    1.656   +0.040
+    Disc B title to menu 1    0.833    0.786    0.802   -0.031
+    Disc B title to menu 2    0.883    0.785    0.803   -0.080
+    Disc B Scenario start     2.533    2.448    2.434   -0.099
+    Disc B intro end          1.367    1.321    1.321   -0.046
+    Disc A match load        14.083   14.167   14.191   +0.108
+    Disc B match load        10.717   10.815   10.848   +0.131
+    Disc A intro NEC to title 124.126 (console 124.216), largest
+    scene-cut drift 0.295 (was 0.329). Disc B Scenario intro
+    parts 23.987 / 20.810 (console 23.950 / 20.883).
+    Same key presses as the 2026-11-28 runs: Disc B scenario
+    run 99.3% frame-identical. The other two runs differ only
+    in fade steps and move videos at shifted times (key
+    presses land at other moments); no picture missing or
+    wrong.
+    All seven settings at stock: same frames and drive
+    commands as the 2026-11-28 build.
+
+================================================================
+11. CONSOLE-MEASURED PORT, VIDEO AND SOUND TIMING (Nov 30 2026)
+----------------------------------------------------------------
+  REFERENCE
+    Real hardware measurements. README section 9.
+
+  CHANGES (each with a setting, whose old value restores the
+  previous behaviour)
+    - KING port cost (pcfx.king_io_clocks 0, was 8). Every
+      video chip port reads in 7.24 clocks and writes in 5.71
+      on the console. 8 gave the KING ports 15.00 and 11.94.
+    - HuC6261 read cost (pcfx.vce_read_clocks 0, was 1).
+      Console 7.24, 1 gave 8.00, 0 gives 7.00.
+    - HuC6270 VRAM read pace (pcfx.vdc_read_pace 20, new;
+      pcfx.cpp, io-handler.inc, mem-handler.inc). A VRR read
+      waits until the chip has the next word, 20 clocks after
+      the previous VRR read or MARR write. Back to back
+      23.7-24.0 on the console, 7.0 stock.
+    - KRAM read cost table (pcfx.kram_cost_model 1; king.cpp).
+      9, 9, 9, 9, 18, 18, 18, 18, 75 extra clocks for 0 to 8
+      K-BUS cycles in use. Console 15.94-16.41 (0-3 cycles),
+      25.31-25.55 (4-7), 82.50 (8). Was interpolated.
+    - HuC6261 field flag (pcfx.field_flag_blanking 0, was 1).
+      The flag holds its field's value on every raster.
+    - Odd interlaced field 262 lines (pcfx.interlace_odd_262 1,
+      new; king.cpp). Picture mode 2 runs 263 lines in the
+      even field and 262 in the odd, as on the console.
+    - SATB DMA length (pcfx.satb_dma_clocks 1093, new;
+      huc6270/vdc.*, PC-FX only). End flag 4305-4320 clocks
+      after the start of vertical blanking on the console,
+      4020-4050 stock, 4320 now. Stock 1024.
+    - PSG channel 2 waveform writes ignored while R09 is 80H
+      or more (pcfx.psg_lfo_write_block 1, new;
+      pce_psg/pce_psg.*, soundbox.cpp, PC-FX only). Hudson
+      C6230 2.2.2. On the console the writes do not happen.
+    - PSG main volume and balance in even 3 dB steps
+      (pcfx.psg_volume_steps 1, new; PC-FX only). Hudson C6230
+      R01 and R05. The console's left channel steps 2.9-3.5
+      dB. Stock had 4.5 dB from 9 to 8 and 1.5 dB from 8 to 7.
+
+  RESULT (Queen of Queens, default settings, seconds; spin-up
+  normalised to the console idle time; before = 2026-11-29)
+                             console  before   now      error
+    Disc A boot              11.484   11.567   11.567   +0.083
+    Disc B boot              11.634   11.517   11.500   -0.134
+    Disc A title to menu      1.616    1.656    1.656   +0.040
+    Disc B title to menu 1    0.833    0.802    0.802   -0.031
+    Disc B title to menu 2    0.883    0.803    0.802   -0.081
+    Disc B Scenario start     2.533    2.434    2.440   -0.093
+    Disc B intro end          1.367    1.321    1.320   -0.047
+    Disc A match load        14.083   14.191   14.191   +0.108
+    Disc B match load        10.717   10.848   10.848   +0.131
+    Disc A intro NEC to title 124.126 (console 124.216),
+    unchanged. Largest scene-cut drift 0.294 (was 0.295).
+    Disc B scenario run: 94.5% of the 2026-11-29 run's
+    pictures matched in order. The rest are the mode menu and
+    wrestler select, where the key presses land at other
+    moments. Toyota select screen from a saved state
+    pixel-identical. Linux and Windows builds clean apart
+    from the existing warnings.
+
+================================================================
+12. CONSOLE-MEASURED CPU, VIDEO, SOUND AND DRIVE TIMING
+    (Nov 30 2026)
+----------------------------------------------------------------
+  REFERENCE
+    Real hardware measurements. README section 10.
+
+  CHANGES (each with a setting; the old value restores the
+  previous behaviour)
+    - Floating point by operand (pcfx.fpu_operand_timing 1,
+      new; v810_cpu.*, PC-FX only). ADDF.S/SUBF.S 22, 21 with
+      exponents more than 24 apart, 28 for a subtraction, 11
+      for a zero result or operand; MULF.S 26, 10 by 0;
+      CVT.WS 8, 5 for 0, 16 above 2^24; CVT.SW 14, TRNC.SW 13,
+      8 for 0 or 2^23 and over. Console figures to within
+      0.07 clock. Was 6-12 whatever the operands.
+    - MOVBSU (pcfx.movbsu_timing 1, new; v810_cpu.*,
+      v810_oploop.inc, PC-FX only). 32 clocks within one word,
+      41 for two, 6.25 a word after that, 2 more at a bit
+      offset. Console 32.5, 41.4, 78.8 (256 bits); was 13.0,
+      25.0, 97.0.
+    - Interrupt entry (pcfx.irq_entry_clocks 48, new;
+      v810_oploop.inc, PC-FX only). A timer interrupt with its
+      handler adds 100.3-104.1 clocks on the console, 54.4
+      before, 102.2 now.
+    - Sprites a line from the line's timing
+      (pcfx.vdc_sm_sprite_limit 1, now a model; huc6270/vdc.*,
+      king.cpp, PC-FX only). (line - display - overhead) / time
+      a pattern, at most 16: line 341.25 dots (5 MHz) or 455
+      (7 MHz), display (HDW + 1) x 8, overhead 20 dots (SM 0-2)
+      or 12 (SM 3), 4/4/8/16 dots a pattern in SM 0-3. Replaces the
+      fixed limits of section 10.
+    - PSG level (pcfx.psg_gain_db 2.3, new; soundbox.cpp). PSG
+      against CD-DA at full volumes -0.9 to -1.3 dB on the
+      console, -3.3 before, -1.0 now.
+    - KING status bit 14 on a bus reset (pcfx.king_rst_irq 1,
+      new; king.cpp, king.h). Hudson C6272_1; set until REG.07
+      is read. Console status 4050H at program start.
+    - Unit attention after a bus reset with RST held 25 us or
+      more (pcfx.cd_reset_unit_attention 1, new; scsicd.cpp,
+      king.cpp). Every command but REQUEST SENSE and INQUIRY
+      ends in check condition, sense key 6, ASC 29H, until
+      REQUEST SENSE (SCSI-2 7.9). Console: TEST UNIT READY
+      check condition after a 2.5 ms reset, none after the
+      BIOS's short reset before a program starts. Off by
+      default since 2026-12-04 (see section 13).
+    - Drive read-ahead (pcfx.cd_ahead_sectors 120, new;
+      scsicd.cpp). After a read the drive reads on into its
+      buffer at the disc's rate, up to 120 sectors. A read
+      whose sectors are all buffered takes no seek and no
+      spin-up. While still reading ahead, a read a little
+      further on waits for its sectors when that is sooner
+      than a seek. CD-DA play stops the reading ahead and keeps
+      the buffer. Console: a read 10 sectors on after 5-30 s
+      idle 6-8 ms (147-4047 before, 7 now).
+    - Backward seek table starts at 110 ms (was 0;
+      scsicd.cpp). Console 110-123 ms for 1 to 5 sectors back
+      (172 once; 7-45 before, 117-125 now). No Queen of Queens
+      seek is that short.
+
+  NOT CHANGED
+    The known differences are listed in README section 10.
+
+  RESULT (Queen of Queens, default settings, seconds; spin-up
+  normalised to the console idle time; before = section 11)
+                             console  before   now      error
+    Disc A boot              11.484   11.567   11.567   +0.083
+    Disc B boot              11.634   11.500   11.500   -0.134
+    Disc A title to menu      1.616    1.656    1.653   +0.037
+    Disc B title to menu 1    0.833    0.802    0.802   -0.031
+    Disc B title to menu 2    0.883    0.802    0.802   -0.081
+    Disc B Scenario start     2.533    2.440    2.448   -0.085
+    Disc B intro end          1.367    1.320    1.320   -0.047
+    Disc A match load        14.083   14.191   14.199   +0.116
+    Disc B match load        10.717   10.848   10.714   -0.003
+    Disc B match load: one read starts 20 sectors past the end
+    of the last, 0.13 s later; the drive, still reading ahead,
+    reaches it in 2.5 ms where the seek table charged 140.
+    The other loads moved by 0.008 or less (half a frame;
+    spin-up normalisation and frame steps). Queen of Queens sends REQUEST
+    SENSE after each of its resets (about 15 ms; its reads fall
+    inside the reset delay either way). Disc A intro NEC to
+    title 124.127 (console 124.216, was 124.126). Disc B
+    scenario run: 97.5% of the section 11 run's pictures matched in
+    order (the rest the mode menu and wrestler select). Toyota
+    select screen from a saved state pixel-identical. Linux and
+    Windows builds clean apart from the existing warnings.
+
+================================================================
+13. UNIT ATTENTION OFF BY DEFAULT (Dec 4 2026)
+----------------------------------------------------------------
+
+  CAUSE
+    Tengai Makyo Karakuri Kakutouden (Far East of Eden,
+    FXHUD503), original disc and English patch v1.0, on
+    ef8d3fb with default settings: NEC logo, PC-FX logo and
+    the BIOS loading screen, then a black screen. Log:
+    "Exception: ffffffb0 ffb0". Same in auto and accurate CPU
+    mode. Each new drive setting changed alone:
+    pcfx.cd_reset_unit_attention 0 boots, pcfx.king_rst_irq 0
+    hangs. With cd_reset_unit_attention 0 the game boots to
+    the opening movie and title screen and plays through
+    (Tournament to the staff roll). The game runs on the
+    console, so the unit attention model does not hold for
+    its bus reset.
+    Drive log (PCFX_DRIVE_LOG): the game resets the bus 15.04 s
+    after power on, RST held 28718 clocks (1.34 ms), then sends
+    INQUIRY and TEST UNIT READY. With the unit attention, TEST
+    UNIT READY ends in check condition, the game sends no
+    REQUEST SENSE, and it repeats INQUIRY every 8.07 s without
+    end. Console resets known to leave a unit attention:
+    RST held about 2.5 ms. Not settled:
+    a hold threshold between 1.34 and 2.5 ms, or a unit
+    attention cleared once reported (the game would then boot
+    8 s late on the console).
+
+  CHANGE
+    pcfx.cd_reset_unit_attention default 1 -> 0 (pcfx.cpp).
+    1 still gives the unit attention model.
+
+  RESULT
+    New config written on first run carries 0. Queen of
+    Queens Disc A: BIOS, save memory prompt, full intro to
+    the title screen. Disc B: BIOS to the title screen.
+    Far East of Eden (original disc): opening movie, title
+    screen at 132 s and the battle demo; with
+    cd_reset_unit_attention 1 a black screen and the
+    exception, as reported.
+    Linux and Windows builds clean apart from the existing
+    warnings.
+
+================================================================
+14. CONFETTI REPAIR: LUMA NOISE NEEDS CHROMA (Dec 6 2026)
+----------------------------------------------------------------
+
+  CAUSE
+    Kishin Douji Zenki FX (FXHUD505): the noise trigger
+    condemned 40 strips of genuine picture, luma 60 to 65 at
+    one column, chroma 6 or less, block complete. The repair
+    held the previous frame's strip, so one 16-line band of
+    the picture stayed behind from an earlier frame. Seen in
+    the story opening (the shot before the refrigerator, Zenki's
+    hair sliding in beside Chiaki, every frame of the shot) and
+    in the intro at 123.3 s and 123.7 s. Also condemned: the
+    BIOS boot logo, row 13, on every disc (luma 60 to 65,
+    chroma 0). Present since the August repair; the Nov 22 and
+    Nov 30 builds show the same band. With the repair off, the
+    band is gone and the picture matches stock.
+
+  CHANGE
+    rainbow.cpp: a column counts as corrupt on luma only when
+    its chroma noise is 16 or more (RB_LUMA_CHROMA_MIN). The
+    chroma trigger and the short-block trigger (more than 8
+    bytes short) are unchanged. Outdated comments in the repair
+    notes corrected.
+
+  RESULT
+    Logged in the emulator with every condemned strip outlined,
+    old rule against new:
+      Queen of Queens, Asuka's tips, Hokuto's tope con hilo and
+      northern lights bomb: 4 strips, all kept. COM vs COM,
+      Toyota v Aja Kong and Hokuto v Toyota: 33 strips, all
+      kept. Each of the 37 ran short of its block or carried
+      chroma 35 or more in a noisy column.
+      BIOS boot logo: 4 strips, none kept.
+      Zenki: 41 strips, 1 kept (403 to 1169 bytes short, not on
+      screen at the time).
+    Tope con hilo with the repair off shows the confetti bar;
+    the new build repairs it. Zenki on the new build against
+    stock: BIOS logo, intro and story opening match apart from
+    the colour settings; gameplay frame cadence matches stock
+    (no stall over 2 frames in either).
+    Far East of Eden and Battle Heat boot to their openings,
+    no strip condemned. Linux and Windows builds clean.
+
+================================================================
+15. RAVU UPSCALE REPLACES THE NTSC FILTER; COLOUR RECALIBRATED
+    (Dec 6 2026)
+----------------------------------------------------------------
+
+  REMOVED (Dec 9 2026)
+    RAVU is no longer in the build (section 25).
+
+  DEFAULT CHANGED (Dec 7 2026)
+    pcfx.shader defaults to none. RAVU is selected with
+    pcfx.shader ravu. The Dec 6 commit made ravu the PC-FX
+    default; on real-world viewing its edges read like a
+    pixel-art scaler, so it is opt-in.
+
+  PROBLEM
+    Manami Toyota's hair on Wrestler Select still showed stair
+    steps at 5x with the NTSC filter on (rgb, sharpness -0.20,
+    resolution -0.25). The filter works along each line, so the
+    vertical steps of shallow edges (her crown, her shoulders)
+    stay. On the saved select-screen state the Nov 22, Nov 30
+    and Dec 6 builds give identical pictures, so this was not a
+    regression. The filter also costs CPU: frame skipping off,
+    OpenGL drawn in software on two cores, 60 s: 3,336 frames
+    with the filter, 3,586 without.
+
+  CHANGE
+    NTSC simulation removed: king.cpp hook, setup and state,
+    pcfx/ntsc/ (snes_ntsc), the nine pcfx.ntsc settings.
+    RAVU r2 (bjin, mpv-prescalers, LGPL-3.0-or-later) added as
+    the OpenGL shader "ravu":
+      shader_ravu.inc   passes 1 to 3 and the weight table,
+                        generated by tools/genravu.py from
+                        ravu-r2-rgb.hook (commit b3f0a59)
+      shader.cpp/.h     pass 4 (interleave into the 2x
+                        picture), final Catmull-Rom bicubic to
+                        the window with the half-pixel offset
+                        corrected, framebuffer setup
+      opengl.cpp/.h     framebuffer object entry points (core
+                        or EXT), pass hook after the frame
+                        upload
+      video.cpp         "ravu" in the shader list
+    The weight table is 16-bit fixed point in two RGBA8
+    columns (no float textures), largest error 6.3e-6.
+    Without framebuffer objects Mednafen reports it and reverts
+    to the software driver.
+
+  RESULT
+    2x output against libplacebo running the original mpv
+    shader, Toyota on Wrestler Select: mean difference 0.2 of
+    255, 0.08% of pixels more than 2 apart (animated name-bar
+    markers, 8-bit rounding of the in-between passes).
+    Mesa limited to OpenGL 2.1, GLSL 1.10 and
+    GL_EXT_framebuffer_object: picture identical. Framebuffer
+    objects disabled: software driver, message printed.
+    Speed (as above): 3,586 frames with RAVU, 3,586 with none.
+    With pcfx.shader none and the same colour settings, Toyota's
+    headshot matches the build before this change with its NTSC
+    filter off (largest difference 1 of 255).
+    Played on the final build at 5x: Queen of Queens Disc A
+    (Wrestler Select, menus, Asuka's tips with Hokuto's tope
+    con hilo and northern lights bomb, no confetti bar on any
+    frame) and Disc B (title, Scenario Mode intro with no grey
+    blocks, scenario Wrestler Select), Zenki FX (opening,
+    title, story, character select, gameplay), Far East of Eden
+    (intro, title, player select, fights), Battle Heat (intro,
+    fights). Text, sprites and FMV show no drawn-in shapes,
+    halos or smearing. Linux and Windows builds clean.
+
+  COLOUR RECALIBRATION
+    Reference: 2026-11-02_22-01-35.mkv (section 8). Emulator
+    run with chroma_gain 1.0 and gamma 1.0. 36 frames matched
+    (Disc A intro, Wrestler Select, BIOS screen), correlation
+    0.95 to 0.999. 18,428 flat 8x8 patches compared in YCbCr.
+    Capture chain levels: black 30, white 214, luma gain 0.72;
+    chroma gain 0.886 against the standard 224/255 = 0.878.
+    Search over chroma_gain and gamma through the build's own
+    colour pipeline, 16-level luma bands weighted equally:
+      video (intro, Wrestler Select)   0.92-0.93    0.95-0.96
+      BIOS screen (graphics)           0.99         not measurable
+      all content                      0.93         0.96
+    Hue within 1.1 degrees. New defaults chroma_gain 0.93,
+    gamma 0.96 (were 0.96 and 0.97).
+    Limits: assumes the capture card's saturation control at
+    its default; read as following the card's luma gain, the
+    fit gives 1.09. The title screen's menu graphics sit about
+    10 luma levels from the capture; neither setting changes
+    that.
+
+================================================================
+16. CRT SHADER PRESETS (Dec 7 2026)
+----------------------------------------------------------------
+
+  PROBLEM
+    RAVU (section 15) removes the stair steps by
+    reconstructing edges; on Toyota's hair and the BIOS menu
+    art it reads like a pixel-art scaler. A CRT fills the
+    space between lines with scanlines, mask and beam spread
+    instead, and leaves the shape of each pixel alone.
+
+  CHANGE
+    Five libretro slang presets added as OpenGL shaders,
+    selected with pcfx.shader:
+      crt_guest_ntsc  crt-guest-advanced-ntsc, 19 passes,
+                      cust_artifacting 0, cust_fringing 0
+                      (S-Video: no composite artifacts)
+      crt_guest       crt-guest-advanced, 12 passes
+      crt_guest_hd    crt-guest-advanced-hd, 12 passes
+      crt_easymode    crt-easymode, 1 pass
+      crt_beans       crt-beans-rgb, 12 passes
+    Source: libretro/slang-shaders commit 04d615b. Licences:
+    guest(r) GPL-2.0-or-later; EasyMode GPL; crt-beans
+    Andrew Duffey MIT, blue-noise texture CC0.
+      tools/gencrt.py     cross-compiles every pass to
+                          GLSL 1.30 with librashader-cli
+                          0.12.1, writes shader_crt_data.inc
+                          (shaders, pass settings, parameter
+                          values, lookup textures; zlib,
+                          357 KB). Fails if a shader reads a
+                          uniform the runner does not supply.
+      shader_crt.inc      the preset runner: per-pass scale
+                          (source, viewport, absolute,
+                          original), filter, wrap mode, RGBA8
+                          or RGBA16F targets, mipmapped
+                          inputs, feedback, frame history,
+                          aliases, lookup textures, standard
+                          uniforms; last pass draws into the
+                          destination rectangle
+      shader.cpp/.h       SHADER_CRT_* types, RunCRT()
+      opengl.cpp/.h       OpenGL 3.0 entry points, CRT branch
+                          in Blit after the frame upload
+      video.cpp           five entries in the shader list
+    Needs OpenGL 3.0. Below that, or on a compile or link
+    failure, Mednafen reports it and reverts to the software
+    driver.
+
+  RESULT
+    Same BIOS-menu frame, emulator against librashader 0.12.1
+    (wgpu) at 1620x1160, mean difference of 255:
+      crt_easymode 0.001   crt_guest 0.006   crt_guest_hd 0.010
+      crt_guest_ntsc 0.023   crt_beans 0.33
+      largest single difference 12 (crt_guest_hd)
+    Mesa limited to OpenGL 2.1: message printed, software
+    driver. Executable 0.9 MB larger.
+    OpenGL drawn in software on two cores: crt_easymode keeps
+    full speed at 1620x1160; the 12- and 19-pass presets run
+    well below it and need a graphics processor.
+    Played on the final build with crt_easymode at 1620x1160
+    and all five at 810x580 (the multi-pass presets replaying
+    input movies recorded at full speed) on Queen of Queens Disc A
+    (BIOS, intro, title, Wrestler Select, Asuka's tips with
+    Hokuto's tope con hilo and northern lights bomb), Zenki FX
+    (opening, title, story, character select, gameplay), Far
+    East of Eden (intro, title, player select, fights) and
+    Battle Heat (intro, player select, fights). Linux and
+    Windows builds clean.
+
+================================================================
+17. CRT PRESETS CALIBRATED TO THE HARDWARE CAPTURE (Dec 7 2026)
+----------------------------------------------------------------
+
+  PROBLEM
+    With their authors' parameters the five presets darken the
+    picture. Flat-field white comes out at 224 to 243 of 255
+    (scanline gaps and mask remove light); midtones at 106 to
+    120 for 128.
+
+  METHOD
+    Brightness and gamma: 57 flat colours (17 greys, primaries,
+    secondaries, skin tones, colours sampled from the
+    hardware-matched patches of section 15) rendered at 5.625
+    x 5 per PC-FX pixel; linear-light mean of each field against
+    the input colour in CIELAB; brightness and output gamma
+    fitted by Nelder-Mead to the smallest mean difference. The
+    input is the build's own picture, already fitted to the
+    capture (section 15), so the presets inherit that fit.
+    Horizontal sharpness: hardware edge profile from the BIOS
+    menu in the capture (2026-11-02_22-01-35.mkv, 20 s and
+    22 s): 39 to 45 hard vertical edges, 10-90% rise 0.85 PC-FX
+    pixel, 2% overshoot. Each preset's horizontal sharpness
+    fitted to the mean profile; kept only where the profile
+    comes at least 10% closer (crt_guest_ntsc).
+    Benchmark against the capture: 2,462 flat 4x4 patches of the
+    BIOS menu, CIELAB, capture levels black 30 / white 214
+    removed. Plain picture (no shader): 6.9, mostly the VDC
+    graphics level offset noted in section 15.
+
+  NEW DEFAULTS (tools/gencrt.py, shader_crt_data.inc)
+    crt_guest_ntsc  brightboost 0.82, brightboost1 1.74,
+                    gamma_out 2.35, HSHARPNESS 1.11, S_SHARP 1.46
+                    (with cust_artifacting 0, cust_fringing 0)
+    crt_guest       brightboost 1.07, brightboost1 1.88,
+                    gamma_out 2.72
+    crt_guest_hd    brightboost 0.84, brightboost1 1.57,
+                    gamma_out 2.10
+    crt_easymode    BRIGHT_BOOST 1.29, GAMMA_OUTPUT 2.01
+    crt_beans       MaxSpotSize 1.0 (no brightness control)
+
+  RESULT          flat field   vs capture   edge rise
+                  (dE)         (dE)         (px; hw 0.85)
+    crt_guest_ntsc 5.30 -> 1.05 13.4 -> 7.8  1.15 -> 1.11
+    crt_guest      5.50 -> 1.03 14.0 -> 7.2  1.26 -> 1.20
+    crt_guest_hd   4.32 -> 0.97 12.4 -> 7.5  0.84 -> 0.83
+    crt_easymode   6.17 -> 0.95  9.9 -> 7.7  0.69 -> 0.71
+    crt_beans      4.42 -> 2.44  9.7 -> 7.5  0.73 -> 0.79
+    In the emulator with the new defaults, BIOS menu against
+    librashader with the same parameters: mean difference 0.001
+    to 0.34 of 255, largest 14.
+
+  SETTINGS
+    pcfx.shader.<preset>.params, one per preset, "name=value"
+    pairs separated by spaces or commas, applied over the
+    calibrated defaults. Unknown names and non-numbers are
+    reported and skipped. Empty (default) keeps the calibrated
+    values. Code: video.cpp (settings), shader.h (ShaderParams.
+    crt_params, CRT_PresetNames), shader_crt.inc
+    (ApplyOverrides).
+
+  PLAYED
+    On the build with these defaults, all five presets at
+    810x580 replaying the input movies of section 16: Queen of
+    Queens Disc A (BIOS, intro, title, Asuka's tips with
+    Hokuto's tope con hilo and northern lights bomb), Zenki FX
+    (opening, title, story, character select, gameplay), Far
+    East of Eden (intro, title, player select, fights) and
+    Battle Heat (intro, player select, fights). Linux and
+    Windows builds clean.
+
+================================================================
+18. VDC POWER-ON HANG (Dec 7 2026)
+----------------------------------------------------------------
+
+  PROBLEM
+    Some launches hung at power-on: black window, the emulation
+    thread at full CPU, Mednafen unable to close. 7 of 24 test
+    launches of Queen of Queens Disc A on this build.
+
+  CAUSE
+    huc6270/vdc.cpp, stock pceDev code. VDC::Reset() sets
+    HPhase and HPhaseCounter but not HNextEvent, which HSync()
+    sets first. The first Run() after power-on reaches the
+    HPhaseCounter <= 0 loop with HNextEvent holding whatever
+    the heap gave the new VDC object. A value with no case in
+    the switch (HPHASE_LATCH_VBL, or anything outside the enum)
+    leaves HPhaseCounter at 0 and the loop never ends. Zeroed
+    memory gives HPHASE_HDS, which works, so most launches
+    started. Every hung launch stopped at vdc.cpp:755, the
+    switch. With the heap filled with 01H bytes
+    (MALLOC_PERTURB_=254) the old build hung on every launch.
+
+  FIX
+    Reset() sets HNextEvent to HPHASE_HDS, the value every
+    working start-up had (read at Reset() with gdb in three
+    normal launches), and Scanline_from_VSYNC to 0, also unset
+    until the first VSYNC.
+
+  RESULT
+    24 launches without a hang, 12 of them with the heap filled
+    with 01H bytes (36 more without a hang before the
+    Scanline_from_VSYNC line was added). Replays of the input
+    movies of section 16 with crt_easymode at 810x580: Queen of
+    Queens Disc A, Zenki FX, Far East of Eden and Battle Heat
+    play as before. Linux and Windows builds clean. The PC
+    Engine module uses the same VDC code and gets the same fix;
+    untested there, as no PC Engine game was available.
+
+================================================================
+19. BUILT-IN MENU AND GAME LIST (Dec 8 2026)
+----------------------------------------------------------------
+
+  PROBLEM
+    Settings could be changed only by editing mednafen.cfg or
+    through a separate front end (Mednaffe), with Mednafen
+    closed. Shader and colour settings could not be compared
+    against the running game.
+
+  CHANGE
+    Menu drawn over the game with Dear ImGui 1.93.1 (MIT,
+    drivers/imgui, unmodified). OpenGL video driver only.
+    imgui_gl.cpp builds ImGui's OpenGL 2 renderer on GL
+    functions fetched with SDL_GL_GetProcAddress, as opengl.cpp
+    does, so no OpenGL library is linked. The menu sets aside
+    Mednafen's shader program, texture unit and buffer bindings
+    while it draws, and resets the current colour afterwards.
+
+    command.toggle_menu, default F4, opens the menu and pauses
+    the game (PauseGameLoop). Escape, F4 or Resume game closes
+    it. Key and mouse events go to the menu while it is open;
+    key releases still reach the game thread. Optional: the
+    game keeps running behind the menu, without input.
+
+    Pages: Picture (shader, CRT preset parameters beside the
+    calibrated values, scaling, display), Colour and Accuracy
+    (PC-FX), All settings (every system, by section, search).
+    The main thread queues each change; the game thread applies
+    it with MDFNI_SetSetting, calls GT_ReinitVideo or
+    GT_ReinitSound when the setting needs it and saves
+    mednafen.cfg. Settings read only at game start are marked
+    "next game"; settings an override file sets for the
+    running game are marked "override".
+
+    Picking a shader in the menu also sets its calibrated
+    values: the CRT preset's params cleared, <system>.scanlines
+    0, <system>.special none, <system>.tblur 0, and for the
+    PC-FX pcfx.chroma_gain and pcfx.gamma at their defaults
+    (the colour the presets were fitted on, section 17).
+
+    Accuracy page: one switch for the CD drive settings. On:
+    every one at its default (calibrated). Off: stock
+    behaviour, cd_seek_model 0 with cd_seek_scale and
+    cd_seek_scale_back 0, cd_buffer_kb 64, cd_resume_level_kb
+    0, cd_resume_ms 0, cd_ahead_sectors 0, cd_sector_scale 1,
+    cd_reset_ms 0, cd_reset_unit_attention 0,
+    cd_spinup_ms_per_s 0. Shown part-set after a hand change.
+    Each other group: a button setting it to its defaults.
+
+    Menu size: the display's DPI over 96 (on Windows the
+    Settings > Display > Scale value; Mednafen is per-monitor
+    DPI-aware), capped so the menu fits the window. menu.scale
+    (new, 0 to 4, default 0) sets a fixed size.
+
+    pcfx.chroma_gain and pcfx.gamma have a change notification
+    (KING_ColourSettingChanged) that rebuilds the colour tables
+    while a game runs.
+
+    No game on the command line (or no arguments): a game list
+    with recent games (pdg_launcher.txt, up to 20), a folder
+    browser and the settings pages. The exit key and Close game
+    return to it after a game started from it. A game on the
+    command line behaves as before. Test and benchmark options
+    without a game still exit.
+
+  RESULT
+    Linux (Xvfb, Mesa llvmpipe): every page; each shader
+    selected from the menu during a game; CRT parameters by
+    typing and by the step buttons; chroma gain visible while
+    the game runs; fullscreen on and off; the override marker
+    with a pcfx.cfg override; the game list, recent list,
+    folder browser, exit key, Close game and Quit; a game on
+    the command line still quits on the exit key. Picking
+    crt_easymode over pcfx.scanlines 30, chroma gain 1.2 and a
+    BRIGHT_BOOST override left scanlines 0, chroma gain 0.93
+    and no override. CD switch off wrote the stock values, on
+    wrote the calibrated ones, a hand change showed it part-set. Replays of
+    the input movies of section 16 with crt_easymode at
+    810x580: Queen of Queens Disc A, Zenki FX, Far East of Eden
+    and Battle Heat play as before. Windows build with every
+    system compiles; not run on Windows.
+
+  FOLLOW-UP: CRT OPTIONS IN PLAIN WORDS
+    The CRT parameters were listed by their internal names
+    (SCANLINE_STRENGTH and so on), one long table with no ranges,
+    so turning off a preset's scanlines meant knowing the name.
+    tools/gencrtdesc.py now reads each preset's "#pragma
+    parameter" lines from the slang-shaders commit of
+    tools/gencrt.py and writes shader_crt_desc.inc with each
+    description, minimum, maximum, step and the shader's own order, with the
+    shaders' placeholder parameters marked as headings, notes or
+    dividers. The CRT options show:
+      Main controls per preset. Guest (all three): Scanlines on
+      or off (no_scanlines 0 or 1), Mask on or off (shadowMask
+      -1 when off), mask strength, sharpness, brightness,
+      saturation, glow, curve side to side and top to bottom.
+      Easymode: Scanlines and Mask on or off, scanline and mask
+      strength, sharpness, brightness. Beans: Mask on or off,
+      beam size, sharpness (bandwidth), glow, composite video.
+      Ticking a box back on restores the calibrated value.
+      Every parameter, folded away: the author's description,
+      a slider within the author's range with step buttons,
+      the calibrated value as a button that puts it back.
+      A warning with a button when <system>.scanlines is not 0
+      under a CRT preset, since those draw on top.
+    Clearer labels for scaling and display settings; choice
+    lists without trailing full stops.
+    Tested on Linux: Easymode scanlines off (picture checked)
+    and on again with the override removed; mask step buttons,
+    a slider drag and the calibrated buttons; Guest scanlines
+    and mask off (picture checked) and on again; the warning's
+    button set pcfx.scanlines 0; Guest HD and Beans pages.
+
+  FOLLOW-UP: ONE SCANLINES SWITCH FOR EVERY SHADER
+    Scanlines came from three places (Mednafen's
+    <system>.scanlines, Goat's shader.goat.slen and each CRT
+    preset's own parameter), each turned off somewhere else.
+    One switch now covers all of them, on the menu's top bar
+    and at the top of the Picture page, and Shift+F4
+    (command.toggle_scanlines, new, a key Mednafen left free)
+    does the same during play with an on-screen message.
+      Off: <system>.scanlines 0, Goat slen 0, Guest
+      no_scanlines 1, Easymode SCANLINE_STRENGTH 0.
+      On: the shader's own at its calibrated value, Goat slen
+      1, or with any other shader <system>.scanlines at
+      menu.scanline_level (new, 1 to 100, default 30).
+      Turning off remembers Mednafen's strength in that
+      setting. CRT Beans draws scanlines with every setting,
+      so there the switch and key say so.
+    Tested on Linux with no shader, Easymode, Guest, Guest NTSC,
+    Goat and Beans, from the switch and from Shift+F4: the
+    settings written each way, the picture with and without
+    scanlines, F4 alone still opening the menu.
+
+================================================================
+20. HARDWARE CHECKS (Dec 8 2026)
+================================================================
+  WHAT
+    pcfx.hwcheck (off, report, strict) flags conditions that a
+    real PC-FX showed as faults on patch and homebrew discs while
+    Mednafen played them cleanly. Report writes each occurrence
+    to pcfx_hwcheck.log in the Mednafen folder and draws a red
+    tag on a black box in a corner of the picture; emulation is
+    unchanged. Strict also does what the console did, for the
+    checks the console has confirmed. Settings
+    pcfx.hwcheck_osd, pcfx.hwcheck_osd_corner, pcfx.hwcheck_log.
+    Menu: a Diagnostics page beside Accuracy, with the settings
+    and a table of the checks.
+  CHECKS
+    ODD STRIP       RAINBOW strip header on an odd KRAM byte.
+                    Far East of Eden r5 (black bars on the
+                    console). Strict: strip not shown.
+    STRIP TAIL      No zero byte after a transfer's last strip.
+                    Bottom strip black on the console. Strict: strip not shown.
+    STRIP SHORT     Strip data loses its place or runs out.
+                    Queen of Queens (seam and skip on the
+                    console). Report only.
+    NO STRIP        No header after earlier strips of a
+                    transfer. Report only.
+    ROTATION SLOTS  Rotated BG0 without all eight fetch slots of
+                    its bank. Plane not drawn on the console.
+                    Strict: BG0 not drawn.
+    Log only (information, no tag): BIG STRIP (over 2,844
+    bytes; Battle Heat has up to 3,256 and Zenki up to 3,062, and
+    both play cleanly), VDC EARLY READ (VRR read before the MARR
+    word is ready; Hudson's Zenki reads 4 and 8 clocks early and
+    plays cleanly), NO DATA (no
+    header at a transfer's first strip, as Hudson's discs do at
+    a movie's start), CD WAIT (reads waiting 2 s or more).
+  CODE
+    pcfx/hwcheck.h (new), pcfx.cpp (log, tags, settings, VRR
+    check), rainbow.cpp and rainbow.h (strip checks; the decode
+    call gets a last-block flag), king.cpp and king.h (RAINBOW
+    read position and peek, raster accessor, rotation check),
+    cdrom/scsicd.cpp and scsicd.h (read delay hook),
+    drivers/menu.cpp (Diagnostics page). No new source file to
+    compile, so no Makefile change.
+  TESTED (Linux)
+    Hudson's Queen of Queens Disc A, Far East of Eden, Battle
+    Heat and Zenki FX replays: tags only at Queen of Queens'
+    known defect. The first pass set the thresholds: Hudson's
+    discs leave 1, 8, 9 or 10 zero bytes after a transfer's last
+    strip, Battle Heat and Zenki have strips up to 3,256 bytes,
+    Zenki reads VRR 4 and 8 clocks early. Final build: Queen of
+    Queens 4 STRIP SHORT and 2 NO STRIP, nothing tagged on the
+    other three, the replays as before.
+    ROTATION SLOTS fires, and strict drops the plane, only where
+    the console does not draw it.
+    Far East of Eden r5: ODD STRIP through the opening name
+    banners, black bars in strict as on the console; r7 clean.
+    A movie with a non-zero byte after some frames' last strip:
+    STRIP TAIL, bottom strip blank in strict.
+  OPEN
+    What an early VRR read returns on the console; the console's
+    minimum gap after a transfer's last strip between 1 and 16.
+
+21. DECODE RACE CHECK (Dec 8 2026)
+================================================================
+  WHAT
+    One more check, tagged, report only:
+    DECODE RACE     RAINBOW decodes a strip the CD's SCSI DMA has
+                    not finished writing: the DMA read that wrote
+                    the frame's first word is still under way and
+                    its next word lies between the frame's start
+                    and the strip's end. Each KRAM word records
+                    which DMA read last wrote it. A DMA refilling
+                    memory behind a frame already being decoded
+                    (Hudson's Zenki FX) is not counted.
+  CODE
+    pcfx/hwcheck.h, pcfx.cpp (the rule), king.cpp and king.h
+    (KING_DMAPending, KING_HWTransferStart, the per-word DMA
+    record in DoRealDMA), rainbow.cpp (race check, transfer
+    start), drivers/menu.cpp (one row).
+  TESTED (Linux)
+    Hudson replays (Queen of Queens Disc A, Far East of Eden,
+    Battle Heat, Zenki FX): Queen of Queens 4 STRIP SHORT and 2
+    NO STRIP as before, nothing tagged on the other three; DECODE
+    RACE on none. A first version of DECODE RACE fired on Zenki (reads wrapping within a KRAM half, and a DMA
+    refilling memory behind the frame) and once at Queen of
+    Queens' known defect; the per-word DMA record removed both.
+
+22. CHECK NAMES AND LOG WORDING (Dec 9 2026)
+================================================================
+  WHAT
+    Each check renamed to say what went wrong, and each log line
+    rewritten to say what happened, with the technical details
+    in brackets. The first time a check fires, the log adds what
+    the console does and how to fix it. The on-screen tags drop
+    the "HW" prefix. The Diagnostics page table has columns for
+    what happened, the console's result, the fix and strict.
+    The log header explains the line format.
+  NAMES (old, new)
+    ODD STRIP        STRIP MISALIGNED
+    STRIP TAIL       NO END GAP
+    STRIP SHORT      STRIP CORRUPT
+    NO STRIP         STRIP MISSING
+    DECODE RACE      FRAME NOT LOADED
+    ROTATION SLOTS   ROTATION UNDER 8 SLOTS
+    BIG STRIP        LARGE STRIP (information)
+    NO DATA          MOVIE NOT READY (information)
+    VDC EARLY READ   EARLY VRAM READ (information)
+    CD WAIT          LONG DISC WAIT (information)
+    Sections 20 and 21 use the old names.
+  CODE
+    pcfx.cpp (rule table with the console result and fix, log
+    lines, tags), rainbow.cpp, king.cpp (messages),
+    drivers/menu.cpp (table), README section 13.
+  TESTED (Linux)
+    Every check's new line, with its console and fix lines,
+    seen in a log: STRIP MISALIGNED (Far East of Eden r5), NO
+    END GAP, FRAME NOT LOADED, ROTATION UNDER 8 SLOTS, STRIP
+    CORRUPT, STRIP MISSING, MOVIE NOT READY and LONG DISC WAIT
+    (Queen of Queens replay), LARGE STRIP and EARLY VRAM READ
+    (Zenki FX replay). The counts on the replays match section
+    21. Tags on the picture and the Diagnostics page table
+    checked by screenshot.
+
+23. CHOOSE SYSTEMS (Dec 9 2026)
+================================================================
+  WHAT
+    A Choose systems page at the top of the menu's All settings
+    list: a tick box for each system and a List every system
+    button. With any system ticked, All settings lists only the
+    ticked systems. An unticked system is left out of the list
+    only; its games still load, and the system of the game
+    running is always listed.
+  SETTING
+    menu.systems    short names separated by spaces, as
+                    "pce pcfx"; empty (the default) lists every
+                    system.
+  CODE
+    drivers/menu.cpp (PageSystems, ShownSystems, the All
+    settings list), drivers/main.cpp (the setting).
+  TESTED (Linux)
+    On a build with NES, PC Engine and PC-FX: PC Engine (pce)
+    and PC-FX ticked, the list shows only those; menu.systems
+    saved as "pce pcfx" and read back on the next start; List
+    every system clears it.
+
+24. EVERY MEDNAFFE FUNCTION IN THE MENU (Dec 9 2026)
+================================================================
+  WHAT
+    Mednaffe's functions, from its source in this repository's
+    history (removed in 41c9c5c), added to the built-in menu:
+    Button mappings and hotkeys shown in words and set by a
+      press (keyboard with Ctrl, Alt or Shift for hotkeys, or a
+      pad control); + adds another; x clears; Escape cancels.
+      They take effect at once, during play too.
+    Controllers page: the pads found, with their IDs.
+    Log page: Mednafen's messages, Copy all, Clear.
+    Game folders tab: saved folders with recursive, hide
+      extensions, filters and snapshot folders A and B; search;
+      game count; selected game; snapshots beside the list
+      (PNG or JPEG, stb_image 2.30).
+    Additional options: settings for each game started while
+      ticked, as per-game overrides, never saved.
+    Menu preferences page: size, colours (dark, light,
+      classic), explanations on or off, game list text size,
+      gamepad control (D-pad, A, B).
+    Game list pad controls (on Menu preferences): up, down,
+      page up, page down (repeating while held), previous and
+      next game folder, start the game selected.  Each is set by
+      pressing a pad button or stick direction (keys are ignored
+      for these).  On the Games side they move the list's own
+      selection; on the Browse tab previous goes to the folder
+      above.  After a failed start the focus returns to that
+      game's row.
+    Choose systems page (section 23).
+    Browse button on path settings (a folder for
+      filesys.path_*, a file for the others); colour picker on
+      colour settings.
+    Not carried over: Mednaffe's own window size and position,
+    its window action on launch, its Open file dialogue, and its
+    BIOS check (BIOS files are chosen with Browse on each
+    system's page).
+  SETTINGS
+    menu.theme, menu.tooltips, menu.list_font_scale,
+    menu.gamepad (restart), menu.systems, menu.nav.up,
+    menu.nav.down, menu.nav.page_up, menu.nav.page_down,
+    menu.nav.folder_previous, menu.nav.folder_next,
+    menu.nav.start (all empty by default).
+  CODE
+    drivers/menu.cpp (pages, mappings, pickers, game folders,
+    snapshots, options), drivers/input.cpp and input.h
+    (Input_MenuCapture*, Input_ReloadMappings,
+    Input_MenuNavPoll), drivers/
+    Joystick.cpp and Joystick.h (GetCount, GetName), drivers/
+    imgui_gl.cpp and imgui_gl.h (snapshot textures), drivers/
+    main.cpp (Menu_Log, settings), mednafen.cpp,
+    mednafen-driver.h, settings.cpp and settings.h
+    (MDFNI_SetLaunchOverrides, SettingsManager::SetOverride),
+    drivers/stb/ (stb_image.h and its licence).
+  TESTED (Linux, a build with NES, PC Engine and PC-FX)
+    Choose systems: ticks saved to menu.systems and read back on
+      the next start; unticked systems left out of the list.
+    Mappings in the game list and during Far East of Eden: Set,
+      +, x and Escape; command.save_state set to Shift+F7 during
+      play: F5 no longer saved, Shift+F7 did, and no state was
+      saved while the keys were still held.
+    Controllers (no pad present), Log, Menu preferences (light
+      theme, list text size).
+    Game folders: recursive on and off, filters, hide extensions,
+      search, Rescan, Manage folders (add, move, remove), PNG and
+      JPEG snapshots from folders A and B, Start game.
+    Additional options: -pcfx.slend 200 used by the game started
+      (logged as an additional option), mednafen.cfg unchanged.
+    Browse: pcfx.bios chosen in the firmware folder, kept as
+      pcfx.rom.  Colour: fps.textcolor typed as 00FF0080, saved as
+      0x8000FF00.
+    Four Hudson replays: reports as before (Queen of Queens 4
+      STRIP CORRUPT and 2 STRIP MISSING, run beside the previous
+      build with the same frames).
+    Windows build compiles.
+    Pads, with a test-only copy of the source that added an SDL
+      virtual gamepad (not in the repository, and built with
+      SDL's joystick driver in place of the Linux one):
+      Controllers page listed it; Game list pad controls set by
+      pad presses (keys ignored), + added a second control, x
+      cleared; Gamepad I given pad button A from the in-game
+      menu during Zenki; D-pad and A in the game list and the
+      in-game menu; page down, next and previous folder and start
+      from their pad controls; after a failed start (a .toc the
+      CD code rejects), D-pad up moved from that game's row and
+      Start began the game above.
+
+================================================================
+25. SCANLINES OFF CALIBRATED; STAIR-STEP TEST; RAVU REMOVED
+    (Dec 9 2026)
+----------------------------------------------------------------
+
+  PROBLEM
+    With the Scanlines switch off (section 19), every preset
+    came out too bright and washed out, and on Easymode Toyota's
+    hair on Wrestler Select showed stair steps.
+      Guest presets: no_scanlines 1, the shader's scanline-free
+      mode (blend between lines 0.74 to 0.79 line), at the
+      brightness and gamma calibrated for scanlines on
+      (section 17), which assume scanline gaps taking away
+      light.
+      Easymode: SCANLINE_STRENGTH 0 with SHARPNESS_V at its
+      author default of 1 repeats each line with no blend
+      (10-90% rise 0.43 line), at the scanlines-on brightness.
+    Mednafen's own scanlines (no shader, SABR, Scale2x or an
+    interpolation shader) darken the lower half of every line
+    with no compensation.
+    The shaders themselves render as before: the Toyota select
+    state on f94ade5, 31e06ea, a905a60 and f588504 gives the
+    same pictures apart from animated parts.
+
+  METHOD
+    Smoothing: a horizontal edge (grey 40 above, 200 below)
+    rendered at 5.625 x 5; vertical 10-90% rise of the
+    linear-light profile in PC-FX lines. Target 0.85, the
+    console's own edge rise measured horizontally on the BIOS
+    menu in the capture (section 17), taking the beam as round.
+    Fitted by bisection: Guest no_scanlines, Easymode
+    SHARPNESS_V. Ripple (spread of the row means on a flat
+    field) 0 in every case, so no line structure is left.
+    Brightness and gamma: as section 17, on the
+    scanline-free picture, by Nelder-Mead on the flat colours.
+    Mednafen's scanlines: modelled from opengl.cpp (the lower
+    half of each line multiplied by 1 - strength in the
+    framebuffer's encoded values); pcfx.gamma fitted to the
+    flat colours for each strength from 0 to 100% in steps of
+    5. A midtone gamma cannot restore white; it brings the
+    rest closest.
+
+  CALIBRATED VALUES, SCANLINES OFF
+    crt_guest_ntsc  no_scanlines 1.27, brightboost 0.812,
+                    brightboost1 1.328, gamma_out 2.106
+    crt_guest       no_scanlines 1.15, brightboost 0.803,
+                    brightboost1 1.409, gamma_out 2.528
+    crt_guest_hd    no_scanlines 1.32, brightboost 0.85,
+                    brightboost1 1.303, gamma_out 1.894
+    (brightboost and brightboost1 of these three trimmed on
+    Dec 10 2026, section 28)
+    crt_easymode    SCANLINE_STRENGTH 0, SHARPNESS_V 0,
+                    BRIGHT_BOOST 1.197, GAMMA_OUTPUT 1.935
+                    (SHARPNESS_V 0 is Easymode's softest
+                    blend, 0.79 line)
+    crt_beans       draws scanlines with every setting; one set
+    Mednafen's own scanlines, pcfx.gamma: 0.994 at 10%, 1.064
+    at 30% (the switch's default strength), 1.131 at 50%,
+    1.237 at 100%; 0.96 without.
+
+  RESULT          flat field (dE)    vs capture (dE)   vertical
+                  on   off   off     on   off   off    rise off
+                       was   now          was   now    (lines)
+    crt_guest_ntsc 1.05 4.76  0.99    7.8  15.9  8.1    0.85
+    crt_guest      1.03 5.41  0.92    7.2  14.8  8.1    0.85
+    crt_guest_hd   0.97 4.27  0.86    7.5  14.2  8.2    0.84
+    crt_easymode   0.95 4.60  1.17    7.7  10.0  7.3    0.79
+    Vertical rise before: 0.75, 0.79, 0.74 and 0.43 lines.
+    Mid-grey (128) shown before: 142 to 149; now 127 to 134.
+    "was" is the switch before this change (no_scanlines 1, or
+    Easymode SCANLINE_STRENGTH 0, at the scanlines-on values).
+    Mednafen's scanlines at 30%: flat-field difference 6.06 at
+    gamma 0.96, 4.33 at 1.064; white shows as 221.
+
+  STAIR-STEP TEST
+    Toyota's headshot on Wrestler Select at 5x, saved state.
+    On each screen row the outer edge of her hair, left and
+    right, is located halfway between background and hair in
+    linear light. The distance from a smooth curve (cubic,
+    31-row window) is averaged by the row's place within its
+    PC-FX line (five screen rows); the stair score is the
+    spread of the five means in screen pixels, the part that
+    repeats every line. Staircase about 1.8; pass 0.5 or less.
+                                        left   right
+      none, smoothing off (stock)       1.72   1.84   fails
+      none, smoothing on                0.14   0.04
+      SABR v3.0                         0.13   0.18
+      Goat, scanlines on / off          0.48   0.27
+                                        0.47   0.34
+      Guest NTSC, scanlines off         0.25   0.18
+      Guest, scanlines off              0.34   0.20
+      Guest HD, scanlines off           0.18   0.21
+      Easymode, scanlines off           0.20   0.16
+        (before this change             0.95   0.93)
+      Auto Interpolation, Linear X      1.66   1.87   fail
+      Sharper Auto, Sharper Linear X    1.69   1.88   fail
+      Scale2x                           1.72   1.84   fails
+      Sharper bilinear                  0.97   1.04   fails
+      Sharper Linear Y                  1.05   1.12   fails
+      Linear Y only (removed)           0.40   0.30
+      RAVU r2 (removed)                 0.05   0.03
+    With scanlines on, each line is its own beam and the score
+    measures the scanline pattern (1.3 to 1.8 for the CRT
+    presets); the test applies to pictures without scanlines.
+    The failing shaders stay in the list. At 5x the auto
+    interpolation shaders interpolate nothing (whole-number
+    scale) and Scale2x leaves a photograph as it is.
+
+  OTHER CHANGES
+    pcfx.videoip defaults to 1 (bilinear smoothing with no
+    shader); stock Mednafen has defaulted every system to 0
+    since 2022 (1b1ec6d). drivers/video.cpp.
+    RAVU removed: shader_ravu.inc, tools/genravu.py, its passes
+    and state in shader.cpp and shader.h, its hook in
+    opengl.cpp, LICENSE_RAVU_LGPL-3.0.txt, LICENSE_GPL-3.0.txt
+    and its entry in NOTICES_WINDOWS.txt.
+    "Linear interpolation on Y axis only" (ipynotx) removed from
+    the shader list.
+    "ravu" and "ipynotx" stay as hidden names that mean none, so
+    a saved cfg still loads; the menu shows them as None.
+    Shift+F4: letting go of Shift before F4 opened the menu
+    (F4 alone was then held, a new F4 press to Mednafen). The
+    end of a Shift+F4 press no longer counts as F4.
+    drivers/input.cpp, CK_UpdateState.
+    stb_image's unused-function warnings silenced around its
+    include (drivers/menu.cpp).
+
+  MENU
+    Each CRT preset has two calibrated sets. The Scanlines
+    switch, Shift+F4 and the preset's own Scanlines box move
+    the parameters of the set between their two calibrated
+    values; a parameter changed by hand keeps its value. The
+    Calibrated column, the blue marking, "All calibrated" and
+    the count of changed parameters follow the current state.
+    With no CRT preset, the switch moves pcfx.gamma between its
+    calibrated values for Mednafen's scanlines on and off,
+    unless it was changed by hand.
+    Colour page: the calibrated chroma gain and gamma for the
+    current scanlines, and a button that puts both back.
+    Shader names as their authors give them: CRT Guest
+    Advanced NTSC, CRT Guest Advanced, CRT Guest Advanced HD,
+    CRT Easymode, CRT Beans RGB, Goat (Mednafen's own; the list
+    showed its description). Mednafen's "Sharper version of
+    ipxnoty / ipynotx" are now "Sharper linear interpolation on
+    X / Y axis only".
+
+  TESTED
+    Linux (Xvfb, Mesa llvmpipe), final build:
+      the shaders render as before: the Toyota select state on
+      f94ade5, 31e06ea, a905a60 and f588504 gives the same
+      pictures apart from animated parts;
+      every shader in the list on that state, and each CRT
+      preset and Goat through Shift+F4 both ways, scored as
+      above; Shift+F4 writes the sets listed above and puts
+      them back;
+      a hand-changed parameter inside the set (brightboost
+      1.5) and outside it (pre_bb 1.2) kept both ways;
+      All calibrated and the changed count with scanlines off
+      (Easymode with mask 0.5: 4 of 17 changed; afterwards
+      exactly the off set);
+      Colour page with Mednafen's scanlines at 30% and gamma
+      1.2: calibrated 0.93 and 1.064 shown, Calibrated colour
+      set them; Mednafen's scanlines on and off, gamma 1.064
+      and back;
+      Shift let go before F4 with no shader: menu stays shut,
+      scanlines on; F4 alone opens the menu;
+      a cfg with pcfx.shader ravu, and one with ipynotx: picture
+      identical to none, the menu shows None;
+      the shader list in the menu.
+    Replays of the input movies with crt_easymode: Queen of
+    Queens Disc A, Far East of Eden and Battle Heat log the
+    same checks as before (Battle Heat's information-only
+    LARGE STRIP count varies run to run with the replay's start
+    frame on either build). Zenki FX: the first run
+    missed the replay's start key (a known fault of the test
+    script) and stopped early; run again beside the previous
+    build, both log the same 20 checks.
+    Windows build compiles, warnings as before; not run on
+    Windows.
+
+================================================================
+26. 1080p AND 4K (Dec 10 2026)
+----------------------------------------------------------------
+
+  QUESTION
+    The calibration (sections 17 and 25) was made with the
+    picture 1440 pixels wide and 5 screen rows per PC-FX line.
+    Whether it holds full screen at 1080p and 4K.
+
+  SCALES MEASURED (232 lines, pcfx.slstart 4 to slend 235)
+    1080p  pcfx.stretch aspect_mult2 (stock)     4 rows per line
+           pcfx.stretch aspect                   4.655
+    4K     pcfx.stretch aspect_mult2             8
+           pcfx.stretch aspect_int               9
+           pcfx.stretch aspect                   9.31
+    Every preset, scanlines on and off, at each scale, with the
+    checks of sections 17 and 25 (cal/scalecheck.py).
+
+  RESULT
+    Flat-field difference within 0.1 of the calibration scale
+    for every preset (0.86 to 1.19; crt_beans 2.41 to 2.46).
+    Against the capture within 0.3. Vertical rise with
+    scanlines off 0.84 to 0.91 lines.
+    Line-to-line brightness on a white field (spread of the
+    means of each line-high band): 0 at every whole number of
+    rows per line; 1.1 to 1.5% at 4.655 and 0.4 to 0.6% at 9.31
+    with scanlines on (uneven scanline thickness).
+
+  STRETCH
+    pcfx.stretch defaults to aspect_int (stock aspect_mult2):
+    4 rows per line at 1080p as before, 9 at 4K in place of 8.
+    Whole numbers at both, so the scanlines stay even.
+    drivers/video.cpp.
+
+  MASK SIZE
+    Guest masksize and Easymode MASK_SIZE are in screen
+    pixels: at 4K the calibrated value of 1 draws stripes half
+    as wide as at 1080p (CGWG mask period 2 pixels; measured on
+    the white beside Toyota's head).
+    Change: unless the parameter is set by hand, the runner
+    sets it from the picture's width on screen, round(width /
+    1440), from 1 to 4: 1 below 2160 pixels wide, 2 at 4K.
+    The stripes keep one size on screen. drivers/shader_crt.inc
+    (CRT_Chain: mask_size_param, mask_size_set, Run).
+    At 4K (8 rows per line) with size 2: flat-field difference
+    within 0.03 of size 1 for every preset.
+    crt_beans sets its mask in triads per screen width
+    (DynamicMaskTriads 550) and needs nothing.
+
+  TESTED
+    Linux, Mesa llvmpipe: the scale checks above (59 runs);
+    in the emulator at 4K size (11.25 x 9.31) on the Toyota
+    state, mask period 4 pixels with crt_guest and 6 with
+    crt_easymode (size 2), 2 with masksize=1 set by hand, and 2
+    at 1080p size; white level identical with sizes 1 and 2.
+    Full screen with the new default on a 1920x1080 and a
+    3840x2160 screen: picture 928 and 2088 pixels tall.
+    Replays of the four games as section 25 (Zenki run again on
+    its own after missing its start key).
+    Not tested: a real 4K display; speed at 4K on a given
+    graphics card.
+
+----------------------------------------------------------------
+27. RESIZABLE WINDOW (Dec 10 2026)
+----------------------------------------------------------------
+
+  REQUEST
+    Scale the window by dragging it, keeping the picture's
+    shape.
+
+  CHANGE (drivers/video.cpp)
+    The window is created with SDL_WINDOW_RESIZABLE, minimum
+    320 x 240. Each frame, in a window with the OpenGL driver,
+    BlitScreen compares the window's size with the last one
+    used. When it differs, the picture is fitted inside the
+    window at the xscale:yscale ratio, centred (black borders),
+    the viewport and message bar are rebuilt, and the screen
+    is cleared. No shader or GL context is rebuilt, so dragging
+    is smooth; the CRT pass textures follow the new size on
+    the next frame.
+    GenerateWindowedDestRect does the fit (win_user_sized,
+    win_user_w, win_user_h). MakeMessageSurface is the message
+    bar setup, moved out of Video_Sync.
+    When the window isn't maximized, the fitted scale is saved
+    to <system>.xscale and yscale (4 decimal places), so the
+    window opens at the picture's size next time.
+    A new xscale or yscale from the menu or command line, or a
+    different system, clears the dragged size (Video_Sync
+    compares with win_last_xscale and win_last_yscale).
+    Full screen is unchanged (aspect_int); going back to a
+    window restores the dragged size.
+    The software (non-OpenGL) driver keeps stock behaviour.
+
+  TESTED
+    Linux, Xvfb 2560x1600, Mesa llvmpipe, Queen of Queens on
+    the Toyota state:
+    window 1152x928 at the default scale; resized to 1600x700,
+    picture 869x700 at x 365 (borders 365 and 366); resized to
+    900x1000, picture 900x725 at y 137 (borders 137 and 138).
+    Width:height 1.2414 (288:232) at every size, with no
+    shader and with crt_guest.
+    crt_guest: full screen (1728x1392 on 2560x1600) and back
+    returns to the 900x1000 window with the same picture.
+    The size saved: pcfx.xscale and yscale 3.1250; started
+    again, the window opened at 900x725.
+    The Shift+F4 notice sits at the bottom of a 1600x700
+    window; the in-game menu draws across the window and
+    follows a resize while open; the game list fills a window
+    resized to 1000x650.
+    Replays of the four games as section 25.
+    Not tested: maximizing (no window manager here); Windows.
+
+  REVISED (Dec 10 2026, after testing on Windows)
+    Dragging one edge left black borders; the other side had
+    to be dragged to match. BlitScreen now sets the window's
+    other side to the picture's shape: it follows the side
+    changed most (relative to the last size), keeps within
+    the display's usable bounds less the window borders
+    (SDL_GetDisplayUsableBounds, SDL_GetWindowBordersSize),
+    and calls SDL_SetWindowSize. A maximized window is left as
+    it is, letterboxed. If the window manager keeps a size
+    other than the one asked for, that size is used as it is
+    (win_snap_from), so the two never fight. Minimum window
+    size 160 x 120 (was 320 x 240, narrower than the picture's
+    shape allows at 240 tall).
+    Tested, Xvfb 2560x1600, no shader and crt_guest: from
+    1152x928, height to 700 gives 869x700; width to 1400 gives
+    1400x1128; 900x1000 gives 900x725; 1400x1800 (taller than
+    the screen) gives 1986x1600. The picture fills the window
+    at 1.241 every time; full screen and back keeps 1986x1600.
+
+  REVISED (Dec 11 2026, Windows)
+    On Windows the window could no longer be resized by
+    dragging (build 52ef294); the revision above was tested
+    only with scripted resizes under Xvfb, with no window
+    manager and no mouse drag. Windows runs an edge or corner
+    drag in its own message loop, and BlitScreen sees the new
+    size only after the button is released.
+    Windows now keeps the shape during the drag: an SDL
+    Windows message hook (SDL_SetWindowsMessageHook,
+    WinSizingHook in video.cpp) changes the WM_SIZING drag
+    rectangle. A side edge sets the height, the top or bottom
+    edge sets the width, a corner sets the height from the
+    width (top corners move the top edge). The aspect is the
+    picture's (nominal size x xscale:yscale), set each frame.
+    The BlitScreen snap (SDL_SetWindowSize after the drag) is
+    compiled only for other systems; on Windows the size the
+    drag ends at is used as it is. Maximized: letterboxed, as
+    before.
+    Linux: unchanged; the Xvfb test above gives the same sizes.
+    Windows: cross-built; not run here (Wine 9.0 aborts in
+    this workspace).
+
+----------------------------------------------------------------
+28. CALIBRATION CHECKED IN THE EMULATOR; SCANLINES-OFF
+    BRIGHTNESS TRIMMED (Dec 10 2026)
+----------------------------------------------------------------
+
+  METHOD
+    The running build, Queen of Queens screen of the capture
+    benchmark (section 17), xscale 5 x yscale 5 (5.625 x 5 per
+    PC-FX pixel, as calibrated), state loaded and paused.
+    Scanlines off through Shift+F4, then the state loaded
+    again (the screen fades to black about 6 s after the
+    state on its own, with or without the switch).
+    Each grab scored against the capture (2,462 patches) and
+    the mean L*, a* and b* difference taken; the CRT grabs also
+    compared pixel by pixel with crtrender at the calibrated
+    values on the emulator's own frame.
+
+  BEFORE
+    state                       capture   dL*
+    no shader                     6.92   -2.28
+    crt_guest_ntsc on / off       7.92 / 8.08   +0.24 / +1.24
+    crt_guest on / off            7.29 / 8.10   -0.26 / +1.50
+    crt_guest_hd on / off         7.56 / 8.28   -0.48 / +1.71
+    crt_easymode on / off         7.73 / 7.27   +0.16 / +0.16
+    crt_beans                     7.54   -3.82
+    no shader, scanlines 30%     13.66   -8.23
+    Emulator against crtrender: mean difference 0.00 to 0.02,
+    no pixel more than 8 levels apart.
+    a* +2.2 to +3.0 and b* -2.5 to -3.3 in every state, no
+    shader included.
+
+  FINDING
+    The three Guest scanlines-off sets were 1.0 to 2.2 L*
+    brighter than their scanlines-on sets (flat field: white
+    255 against 250, mid-grey 127 to 128 against 124 to 127).
+
+  CHANGE (drivers/menu.cpp, CRT_Off*)
+    brightboost and brightboost1 scaled to match the on set's
+    lightness against the capture:
+    crt_guest_ntsc  x0.955  0.812 / 1.328 -> 0.775 / 1.268
+    crt_guest       x0.912  0.803 / 1.409 -> 0.732 / 1.285
+    crt_guest_hd    x0.923  0.85  / 1.303 -> 0.785 / 1.203
+    Offline: capture 8.06 / 8.10 / 8.17 -> 7.71 / 7.59 / 7.49;
+    flat field 0.99 / 0.92 / 0.86 -> 1.20 / 1.58 / 1.64; flat
+    white 252.0 / 250.1 / 250.1 and mid 123.9 / 123.3 / 122.9
+    (on sets 251.2 / 250.5 / 250.0 and 123.8 / 126.8 / 124.4).
+    crt_easymode unchanged (on and off match).
+    drivers/video.cpp CRT_MoveOldOffSet: a saved set whose
+    no_scanlines, brightboost and brightboost1 are exactly
+    the earlier off values is moved to the new values when
+    the game starts, and the setting is saved.
+
+  AFTER (emulator)
+    crt_guest_ntsc off  7.80  +0.24
+    crt_guest off       7.70  -0.26
+    crt_guest_hd off    7.50  -0.60
+    A saved earlier set (crt_guest, crt_guest_hd) is moved to
+    the new values; Shift+F4 from it returns the calibrated
+    scanlines-on picture (7.29, -0.26); a hand-set brightboost
+    0.9 is left as it is.
+
+  NOT CHANGED
+    Mednafen's own scanlines (no shader): pcfx.gamma 0.90 to
+    1.45 scores 13.40, 13.32 (0.96), 13.27 (1.00), 13.66
+    (1.064), 14.41, 15.46, 16.57, 18.61. White cannot be given
+    back (section 25); 1.064 stays, fitted on the flat fields.
+    crt_beans: no brightness control.
+    The a*/b* offset: the same with and without scanlines and
+    with no shader, so it belongs to the base colour (section
+    2); not traced further.
+
+
+----------------------------------------------------------------
+29. NO CONSOLE WINDOW ON WINDOWS (Dec 10 2026)
+----------------------------------------------------------------
+
+  SYMPTOM
+    Starting mednafen.exe on Windows opened a black console
+    window beside the game window.
+
+  CAUSE
+    Upstream builds a console program (configure.ac, Windows
+    branch: LIBS="-mconsole ..."). Windows opens a console for
+    it; drivers/main.cpp HandleConsoleMadness then sends output
+    to stdout.txt and stderr.txt and hides the console with
+    ShowWindow(GetConsoleWindow(), SW_HIDE). Where Windows
+    Terminal hosts console programs (the Windows 11 default),
+    GetConsoleWindow returns a stand-in window and the
+    terminal stays visible. Not confirmed on Paul's PC; the
+    window it shows is consistent with this.
+
+  CHANGE
+    configure.ac and configure: -mconsole -> -mwindows. The
+    program is a Windows GUI program (PE subsystem 2, was 3),
+    so Windows opens no console. Entry WinMainCRTStartup ->
+    main (SDL2main) -> SDL_main (Mednafen's main), as before.
+    HandleConsoleMadness finds no console and sends output to
+    stdout.txt and stderr.txt beside mednafen.exe, as before.
+    If those files cannot be written, it opens a console for
+    the output (upstream code, unchanged).
+
+  TESTED
+    Windows cross-build reconfigured and rebuilt (538 objects):
+    PE subsystem Windows GUI; WinMain, main and SDL_main
+    present; the package holds the same DLL and licences.
+    Wine 9.0 could not run in this workspace (it stops at
+    start-up), so the build has not been run on Windows here.
+
+----------------------------------------------------------------
+30. CAPTURE DECODING (Dec 10 2026)
+----------------------------------------------------------------
+
+  CAPTURE DECODING
+    2026-11-02_22-01-35.mkv: color_space, color_transfer and
+    color_primaries bt709. The calibration scripts (cal/hw.py,
+    cal/bench.py) decoded it with the BT.601 matrix.
+    Same levels (black 30, white 214, chroma 255/224), BT.709:
+      content             as 601  as 709  709 fit (gain, gamma)
+      intro + select       3.81    3.39   3.28 (0.94, 0.99)
+      title screen         7.78    3.19   1.00 (1.12, 1.09)
+      BIOS screen          5.08    4.65   4.22 (0.80, 1.00)
+      QoQ menu (bench)     6.93    4.63
+    (mean dE, Lab, 16-level luma bands weighted equally; QoQ
+    menu: the 2,462 flat patches of the CRT checks, unweighted.)
+    Defaults unchanged (chroma_gain 0.93, gamma 0.96): the
+    video fit gains 0.11.
+    Near-grey patches, emulator minus capture, as 709: intro
+    a* +1.05 b* -1.11; Wrestler Select +0.30 -0.68; title
+    +0.04 -0.04; BIOS +4.59 -3.94. Not traced.
+    Section 28's in-emulator table rescored as 709 (README
+    section 3); 1.2 to 2.9 lower in every state; on and off
+    stay matched.
+
+31. STRIP SPACING; EARLY READ; PALETTE COLOUR (Dec 11 2026)
+----------------------------------------------------------------
+
+  REFERENCE
+    Real hardware measurements.
+
+  STRIP SPACING (new check, report only)
+    rainbow.cpp: a strip other than the frame's last followed
+    by a non-zero byte. Once a transfer. Not checked when the
+    strip ends at the end of a KRAM half (Queen of Queens
+    refills the start of the half first).
+    On the console, movie frames with no zero byte between
+    strips did not show. Those frames also used flat
+    quantisation tables, so the spacing is not isolated as the
+    cause. Hudson's films: all but 8 of about 700,000 gaps
+    between strips are exactly 8 zero bytes (disc scan of Queen
+    of Queens Disc A, Far East of Eden, Battle Heat and Zenki
+    FX). Far East of Eden also has frames with 1 zero byte, so
+    only none is flagged.
+    Hudson replays (400 s, report mode): Queen of Queens only
+    on the four frames with STRIP CORRUPT (the known defect);
+    Far East of Eden, Battle Heat and Zenki FX none.
+
+  EARLY VRAM READ
+    The console returns the right word with no wait after MARR;
+    those reads come 1 to 14 clocks early here (vdc_read_pace
+    20). The check now reports only reads more than 14 clocks
+    early (HW_EARLY_READ_OK, pcfx.cpp). Zenki FX patch r7's
+    console fault had another cause, not found.
+
+  PALETTE COLOUR
+    The expansion of the palette's 4-bit U and V as n x 16, as
+    Mednafen has it, fits the console. Defaults unchanged.
+
+32. CD-R TIMING PROFILE NOT ADDED (Dec 11 2026)
+----------------------------------------------------------------
+
+  PCFXemu 3.0 (26f1006): two drive timing profiles.
+    Pressed (default): 120-sector read-ahead, no per-READ
+    latency, no REQ delay.
+    CD-R: seek, lock and settle model from the author's own
+    burned lab discs (DIAG5, FE_game labs), four runs (one
+    cold, three warm). Disc brand, burn speed, laser
+    condition and console model not recorded.
+  Paul Daniel's console: Gold Archival CD-R burns show no
+  noticeable timing difference from pressed discs.
+  Decision: one drive timing, fitted to a retail console
+  (section 6). No media profile and no setting that loosens
+  the drive timing; a patch or homebrew build gets no more
+  leeway here than on the console.
+================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------
-  All live in mednafen.cfg, no rebuild needed.
+  All live in mednafen.cfg, no rebuild needed, and all are in
+  the built-in menu (section 19).
 
-  pcfx.cd_seek_scale        0.35    forward seek scale, 0 = off
-  pcfx.cd_seek_scale_back   0.69    backward seek scale
+  pcfx.cd_seek_model           1    1 console seek table, 0 scaled
+                                    PC Engine curve
+  pcfx.cd_seek_scale        0.35    model 0: forward scale, 0 = off
+  pcfx.cd_seek_floor_scale    -1    model 0: same-spot scale,
+                                    negative uses cd_seek_scale
+  pcfx.cd_seek_scale_back   0.69    model 0: backward scale
   pcfx.cd_buffer_kb          240    drive buffer, stock 64
   pcfx.cd_resume_level_kb     28    restart level, stock 0
   pcfx.cd_resume_ms          280    restart delay, stock 0
@@ -504,32 +2039,87 @@ SETTINGS REFERENCE
   pcfx.cd_spinup_max_ms     3900    spin-up limit
   pcfx.cd_sector_scale       1.0    sector delivery scale
   pcfx.v810_flag_stall         1    flag-use stall, stock 0
-  pcfx.kram_write_clocks       8    extra KRAM write clocks, stock 0
+  pcfx.kram_write_clocks       8    kram_cost_model 0: extra KRAM
+                                    write clocks, stock 0
+  pcfx.king_io_clocks          0    extra clocks per KING port
+                                    access other than KRAM data
+  pcfx.kram_cost_model         1    1 KRAM access by K-BUS cycles
+                                    in use, 0 fixed charges
+  pcfx.kbus_arbitration        1    DMA and RAINBOW on one full
+                                    bank lose the DMA's words
+  pcfx.kbus_wait_clocks       34    kram_cost_model 0: CPU KRAM
+                                    access wait
+  pcfx.king_plane_table        1    KING planes only in listed
+                                    combinations
   pcfx.vdc_data_write_clocks   0    extra VDC write clocks
+  pcfx.ram_wait_clocks         2    extra work RAM data clocks,
+                                    stock 0
+  pcfx.ram_row_clocks          2    work RAM data access on a new
+                                    DRAM row, stock 3
+  pcfx.rom_wait_clocks         1    extra BIOS ROM data clocks,
+                                    stock 0
+  pcfx.vce_read_clocks         0    extra HuC6261 read clocks
+  pcfx.vdc_write_pace         15    clocks between HuC6270 VRAM
+                                    writes, stock 0
+  pcfx.vdc_read_pace          20    clocks from a HuC6270 VRAM
+                                    read until the next word is
+                                    ready, stock 0
+  pcfx.muldiv_extra_clocks     1    extra MUL and DIV clocks,
+                                    stock 0
+  pcfx.field_flag_blanking     0    1 clears the HuC6261 field
+                                    flag in vertical blanking
+  pcfx.interlace_odd_262       1    odd interlaced field 262
+                                    lines, stock 0
+  pcfx.vdc_sm_sprite_limit     1    HuC6270 sprites a line from
+                                    the line's timing, stock 0
+  pcfx.satb_dma_clocks      1093    HuC6270 clocks a SATB DMA
+                                    takes, stock 1024
+  pcfx.psg_lfo_write_block     1    PSG channel 2 waveform writes
+                                    ignored while R09 >= 80H,
+                                    stock 0
+  pcfx.psg_volume_steps        1    PSG main volume and balance
+                                    in even 3 dB steps, stock 0
+  pcfx.fpu_operand_timing      1    V810 floating point by
+                                    operand, stock 0
+  pcfx.movbsu_timing           1    V810 MOVBSU by length and
+                                    offsets, stock 0
+  pcfx.irq_entry_clocks       48    extra interrupt entry
+                                    clocks, stock 0
+  pcfx.psg_gain_db           2.3    PSG level against CD-DA and
+                                    ADPCM, dB, stock 0
+  pcfx.king_rst_irq            1    bus reset sets KING status
+                                    bit 14, stock 0
+  pcfx.cd_reset_unit_attention 0    unit attention after a bus
+                                    reset held 25 us, stock 0
+  pcfx.cd_ahead_sectors      120    drive read-ahead, 0 none
   pcfx.chroma_gain       0.5-2.0    colour purity, 1.0 = BT.601,
-                                    default 0.96
+                                    default 0.93 (fitted to the
+                                    hardware capture)
   pcfx.gamma             0.5-2.0    midtone depth, 1.0 = off,
-                                    default 0.97
-  pcfx.ntsc              off | svideo | composite | rgb | monochrome
-  pcfx.ntsc.sharpness   -2.0-2.0    offset; lower softens edges,
-                                    default -0.20
-  pcfx.ntsc.resolution  -2.0-2.0    offset; lower cuts detail.
-                                    Raising above 0 does nothing
-                                    measurable - 0 already passes
-                                    everything the signal carries.
-                                    Default -0.25
-  pcfx.ntsc.brightness  -1.0-1.0    offset; compensates the filter,
-                                    default 0.05
-  pcfx.ntsc.contrast    -1.0-1.0    offset
-  pcfx.ntsc.bleed       -2.0-2.0    offset
-  pcfx.ntsc.fringing    -2.0-2.0    offset
-  pcfx.ntsc.edge_lo      0-255      edge gate, no filtering below
-                                    this contrast, default 14
-  pcfx.ntsc.edge_hi      0-255      edge gate, full filtering from
-                                    this contrast, default 44
+                                    default 0.96 (fitted to the
+                                    hardware capture)
+  pcfx.shader            none       default; crt_guest_ntsc,
+                                    crt_guest, crt_guest_hd,
+                                    crt_easymode, crt_beans
+                                    (section 16) or another
+                                    Mednafen shader; ravu and
+                                    ipynotx count as none
+                                    (section 25)
+  pcfx.videoip           1          bilinear smoothing with no
+                                    shader, default 1 (section 25;
+                                    stock 0)
+  pcfx.stretch           aspect_int  full-screen scaling by whole
+                                    numbers (section 26; stock
+                                    aspect_mult2)
+  pcfx.shader.crt_*.params   ""    overrides for that CRT preset,
+                                    "name=value" pairs; empty keeps
+                                    the calibrated defaults
+                                    (section 17); a second set for
+                                    scanlines off (section 25)
 
-  Anything but ntsc=off widens output 256 -> 602, so xscale
-  needs reducing to keep the same window size.
+  A cfg from a build before December 2026 holds chroma_gain
+  0.96, gamma 0.97 and pcfx.ntsc lines. Set or delete the
+  colour lines; the pcfx.ntsc lines are ignored.
 
   WARNING: Mednafen writes EVERY setting back to the cfg on
   exit, including command-line flags. There is no temporary
@@ -572,6 +2162,9 @@ OPEN / UNRESOLVED
 
   SPIN-UP CURVE
     Rests on two loads after long idle (13.4 s and 23.5 s).
+    The first read after several idle minutes can be far faster
+    on the console than the spin-down model gives. A second condition for the delay is not
+    identified.
 
   BLOCK-BOUNDARY OVER-READ (found, measured, NOT shipped)
     bits_bytes_left counts physical bytes, but FetchWidgywabbit
@@ -601,7 +2194,7 @@ BUILD ENVIRONMENT
   separate so a Windows make distclean never disturbs the Linux
   build. Two Linux binaries kept, one with logging, one without.
 
-  Source is public at github.com/PaulDanielGaming/QueenofQueens,
+  Source is public at github.com/PaulDanielGaming/pcfx-pdg-mednafen,
   which serves as the GPL source link for any distributed bundle.
 
 ================================================================

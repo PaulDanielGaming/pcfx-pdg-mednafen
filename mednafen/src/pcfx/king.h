@@ -32,6 +32,7 @@ namespace MDFN_IEN_PCFX
 
 void KING_StartFrame(VDC **, EmulateSpecStruct *espec);
 void KING_SetPixelFormat(const MDFN_PixelFormat &format);
+void KING_ColourSettingChanged(const char* name);
 uint16 FXVCE_Read16(uint32 A);
 void FXVCE_Write16(uint32 A, uint16 V);
 
@@ -78,7 +79,16 @@ uint16 KING_Read16(const v810_timestamp_t timestamp, uint32 A);
 void KING_Write8(const v810_timestamp_t timestamp, uint32 A, uint8 V);
 void KING_Write16(const v810_timestamp_t timestamp, uint32 A, uint16 V);
 void KING_SetKRAMWriteExtraClocks(uint32 clocks);
-uint32 KING_KRAMWriteExtraClocks(uint32 A);
+int32 KING_KRAMWriteExtraClocks(uint32 A);
+uint32 KING_ReadExtraClocks(uint32 A);
+void KING_SetKRAMCostModel(uint32 model);
+void KING_SetIOExtraClocks(uint32 clocks);
+uint32 KING_IOExtraClocks(void);
+void KING_SetKBusArbitration(bool on, uint32 wait_clocks);
+void KING_SetPlaneTableStrict(bool on);
+void KING_SetFieldFlagBlanking(bool on);
+void KING_SetInterlaceOdd262(bool on);
+void KING_SetResetIRQ(bool on);
 void KING_Init(void) MDFN_COLD;
 void KING_Close(void) MDFN_COLD;
 void KING_Reset(const v810_timestamp_t timestamp) MDFN_COLD;
@@ -88,6 +98,11 @@ uint16 KING_GetADPCMHalfWord(int ch);
 uint8 KING_MemPeek(uint32 A);
 
 uint8 KING_RB_Fetch();
+uint32 KING_RB_ReadPos(void);
+uint8 KING_RB_Peek(uint32 pos, uint32 offset);
+uint32 KING_RasterCounter(void);
+bool KING_DMAPending(uint32 from_byte, uint32 to_byte, uint32* dma_word);
+void KING_HWTransferStart(uint32 from_byte);
 
 void KING_SetLayerEnableMask(uint64 mask);
 

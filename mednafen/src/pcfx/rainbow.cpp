@@ -26,6 +26,7 @@
 
 #include "pcfx.h"
 #include "rainbow.h"
+#include "hwcheck.h"
 
 // ---- build-time toggle, declared here so the logging below can read it ----
 // RB_NULLRUN_HOLD: candidate fix for the rectangular blocks in the Disc B
@@ -130,22 +131,21 @@ static int32 rb_starve_bytes = 0;   // how far past the block the decode ran
 // actually looks and replaces the ones that are clearly not picture.
 //
 // The measure is mean absolute horizontal luma difference within a column.
-// Calibrated over 460,000 decoded strips of real gameplay: ordinary detailed
-// video reached 35, genuinely corrupt strips scored 43 to 201. The test here
+// Calibrated over 460,000 decoded strips of Queen of Queens gameplay: ordinary
+// detailed video reached 35, genuinely corrupt strips scored 43 to 201. The test here
 // is also self-calibrating per strip - a column must stand far above the
 // median of its own strip - so detailed footage does not trip it.
 //
-// Replacement uses HappyColor, the fill the format itself uses for null-run
-// columns. Stateless: no frame history, no row tracking, nothing read past the
-// declared block size.
+// A condemned strip is replaced with the same strip row from the previous
+// frame (see RB_STRIPS_PER_FRAME below). Where no clean copy of the row exists
+// yet, the corrupt columns are filled from the nearest clean column to their
+// left, or with HappyColor, the fill the format uses for null-run columns.
+// Nothing is read past the declared block size.
 //
 // Set RB_FIX_NOISY_COLUMNS false for stock behaviour.
-// DETECTION ONLY in this build. The metric cannot be calibrated outside the
-// emulator (the captured byte dumps do not carry the quantisation tables that
-// were live, so an offline decode produces wrong pixel values). So this build
-// measures and REPORTS what it would replace, and changes nothing on screen.
-// Once the log shows the detector separating real corruption from ordinary
-// detailed video, the replacement gets switched on.
+// The metric cannot be calibrated outside the emulator (the captured byte
+// dumps do not carry the quantisation tables that were live, so an offline
+// decode produces wrong pixel values). It was calibrated in-emulator.
 static const bool   RB_FIX_NOISY_COLUMNS  = true;
 // Calibrated in-emulator over 350,000 strips (~5.6 million column readings).
 // The two populations are cleanly separated:
@@ -157,6 +157,9 @@ static const bool   RB_FIX_NOISY_COLUMNS  = true;
 // 83, 90, 95, 96, 124, 142, 151 and 166. A floor of 40 caught columns scoring
 // 41 next to neighbours at 32 - ordinary detail, repaired unnecessarily for 32
 // consecutive strips. 60 sits inside the empty band between the populations.
+// That separation holds for Queen of Queens footage only: the BIOS boot logo
+// and Kishin Douji Zenki FX reach 60 to 65 in genuine picture, which is why a
+// luma-noisy column also needs chroma noise (RB_LUMA_CHROMA_MIN).
 static const uint32 RB_NOISE_FLOOR        = 60;
 static const uint32 RB_NOISE_RATIO        = 3;
 
@@ -164,8 +167,24 @@ static const uint32 RB_NOISE_RATIO        = 3;
 // swing U/V hard while luma stays flat - a luma-only measure scores that near
 // zero and misses it entirely. Set equal to the luma floor as a starting point;
 // real video generally varies less in chroma than in luma, so this is
-// conservative. The log reports chroma alongside luma so it can be tuned.
+// conservative.
 static const uint32 RB_CHROMA_FLOOR       = 60;
+
+// Luma noise alone does not condemn a column. A desync decodes garbage into
+// both luma and chroma, so a corrupt column carries colour noise as well; a
+// sharp but genuine edge (a hair outline, the BIOS boot logo) is luma detail
+// with almost no chroma variation. A luma-noisy column therefore also needs at
+// least this much chroma noise to count as corrupt.
+//
+// Measured 2026-12-06. False hits under the luma floor alone: the BIOS boot
+// logo (every disc, luma 60 to 65, chroma 0) and Kishin Douji Zenki FX (40
+// strips, luma 60, chroma 6 or less), where the held strip left one band of
+// the picture behind from an earlier frame. Real corruption in Queen of
+// Queens (Hokuto's tope con hilo and northern lights bomb in Asuka's tips, and
+// COM vs COM matches with Toyota, Hokuto and Aja Kong): 37 strips, each either
+// starved or carrying chroma noise of 35 or more in a noisy column. All 37
+// are still condemned.
+static const uint32 RB_LUMA_CHROMA_MIN    = 16;
 
 // Second, independent trigger: the block ran dry.
 //
@@ -563,12 +582,23 @@ void RAINBOW_SwapBuffers(void)
  RasterReadPos = 0;
 }
 
-void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
+// Hardware checks (hwcheck.h) on the RAINBOW strip stream.
+static uint32 hw_strip;			// strip number within the current transfer
+static uint32 hw_xfer_start;		// KRAM byte position the current transfer starts at
+static bool hw_race_reported;		// HWC_DECODE_RACE reported for the current transfer
+static bool hw_spacing_reported;	// HWC_STRIP_SPACING reported for the current transfer
+static const int32 HW_BIG_STRIP = 2844;	// largest strip size field on Hudson's Far East of Eden disc (all 38,187 frames)
+
+void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip, bool LastBlock)
 {
    uint8 block_type;
    int32 block_size;
    int icount;
    int which_buffer = DecodeBufferWhichRead ^ 1;
+   uint32 hw_hdr_pos = 0;		// KRAM byte position of the strip's 0xFF
+   int32 hw_size = 0;		// the strip's size field
+   bool hw_blank = false;		// strict mode: the console does not show this strip
+   const bool hw_was_garbage = GarbageData;
 
    if(!(Control & 0x01))
    {
@@ -581,6 +611,11 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
     FirstDecode = true;
     GarbageData = false;
     rb_row = 0;              // new transfer: back to the top strip row
+    hw_strip = 0;
+    hw_xfer_start = KING_RB_ReadPos();
+    KING_HWTransferStart(hw_xfer_start);
+    hw_race_reported = false;
+    hw_spacing_reported = false;
    }
 
    if(GarbageData)
@@ -592,8 +627,13 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
    {
     do
     {
-     while(KING_RB_Fetch() != 0xFF && icount > 0)
+     for(;;)
+     {
+      hw_hdr_pos = KING_RB_ReadPos();
+      if(KING_RB_Fetch() == 0xFF || icount <= 0)
+       break;
       icount--;
+     }
 
      block_type = KING_RB_Fetch();
      //if(icount > 0 && block_type != 0xF0 && block_type != 0xF1 && block_type != 0xF2 && block_type != 0xF3 && block_type != 0xF8 && block_type != 0xFF)
@@ -609,6 +649,7 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
      tmp |= KING_RB_Fetch() << 0;
 
      block_size = (int16)tmp;
+     hw_size = tmp;
     }
 
     block_size -= 2;
@@ -626,12 +667,83 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
    //printf("%d\n", icount);
    if(icount <= 0)
    {
+    // No strip header within 512 bytes of where the last strip ended.  Mednafen blanks the rest of the
+    // transfer; reported once a transfer.
+    // At the transfer's first strip this happens on Hudson's own discs when a movie's transfer starts
+    // before its data is in KRAM (information only); after a strip has been found it is a fault in the
+    // stream.
+    if(HWCheck_On() && !hw_was_garbage)
+    {
+     if(hw_strip)
+      HWCheck_Report(HWC_NO_STRIP, "strip %u of the movie frame was not found within 512 bytes of strip %u [search ended at video memory byte 0x%05x]", (unsigned)hw_strip + 1, (unsigned)hw_strip, (unsigned)(KING_RB_ReadPos() & 0x7FFFF));
+     else
+      HWCheck_Report(HWC_NO_DATA, "no movie data at the start of the frame [search ended at video memory byte 0x%05x]", (unsigned)(KING_RB_ReadPos() & 0x7FFFF));
+    }
     FXDBG("Garbage data.");
     GarbageData = true;
     //printf("Dooom: %d\n");
     DecodeFormat[which_buffer] = 0;
     memset(DecodeBuffer[which_buffer], 0, 0x2000);
     goto BufferNoDecode;
+   }
+
+   if(HWCheck_On())
+   {
+    // Strip header on an odd byte.
+    // Console basis: Far East of Eden English patch r5 (2026-12-05).  Re-encoded strips of odd size put
+    // the next strip's header on an odd byte; the console showed those strips black (title screen,
+    // opening name banners), Mednafen showed them whole.  Padding every strip to an even size (r6)
+    // removed the bars on the console.  KRAM is 16 bits wide.  What the console shows in the strip's
+    // place is taken from the capture (black); strict mode leaves the strip out of the picture.
+    if(hw_hdr_pos & 1)
+    {
+     HWCheck_Report(HWC_ODD_STRIP, "strip %u of the movie frame starts on an odd byte of video memory [byte 0x%05x, type %02x, %d bytes]", (unsigned)hw_strip + 1, (unsigned)(hw_hdr_pos & 0x7FFFF), block_type, (int)hw_size);
+     hw_blank |= HWCheck_Strict();
+    }
+
+    // Larger than any strip on Hudson's Far East of Eden disc.  Information only (log, no tag): not shown
+    // to cause a fault: Hudson's Battle Heat has strips up to 3,256 bytes and Zenki FX up to 3,062, and both
+    // play cleanly.
+    if(hw_size > HW_BIG_STRIP)
+     HWCheck_Report(HWC_BIG_STRIP, "strip %u of the movie frame is %d bytes, over the %d of the largest on Hudson's Far East of Eden [video memory byte 0x%05x]", (unsigned)hw_strip + 1, (int)hw_size, (int)HW_BIG_STRIP, (unsigned)(hw_hdr_pos & 0x7FFFF));
+
+    // No zero byte after the transfer's last strip.
+    // On a real PC-FX a movie frame with no zero byte after its last strip shows that strip black for the
+    // frame; Mednafen showed it whole.  Leaving 16 zero bytes or more cures it on the console.  Hudson's discs play cleanly on the console with 1, 8, 9 or
+    // 10 zero bytes there (Far East of Eden and Queen of Queens replays, 2026-12-08), so only none is a
+    // fault.
+    if(LastBlock && KING_RB_Peek(hw_hdr_pos, 2 + hw_size))
+    {
+     HWCheck_Report(HWC_STRIP_TAIL, "the movie frame's last strip (strip %u) has no zero byte after it [ends at video memory byte 0x%05x, next byte %02x]", (unsigned)hw_strip + 1, (unsigned)((hw_hdr_pos + 2 + hw_size) & 0x7FFFF), KING_RB_Peek(hw_hdr_pos, 2 + hw_size));
+     hw_blank |= HWCheck_Strict();
+    }
+
+    // No zero byte between this strip and the next.
+    // On Hudson's Queen of Queens, Far East of Eden, Battle Heat and Zenki FX discs, all but 8 of
+    // about 700,000 gaps between film strips are exactly 8 zero bytes (disc scan, 2026-12-11); Far
+    // East of Eden also shows frames in KRAM with a 32-byte first strip followed by 1 zero byte, and
+    // plays cleanly.  On a real PC-FX (2026-12-11) movie frames with none did not show
+    // (the previous picture stayed); Mednafen showed them all.  Those frames also
+    // used flat quantization tables, so the spacing is not isolated as the cause; strict mode
+    // does not change the picture.  A strip that ends at the end of the KRAM half is not checked:
+    // the bytes after it are the start of the half, which Queen of Queens has already refilled with
+    // the next data there.  Reported once a transfer.
+    if(!LastBlock && !hw_spacing_reported && ((hw_hdr_pos + 2 + hw_size) & 0x3FFFF) && KING_RB_Peek(hw_hdr_pos, 2 + hw_size))
+    {
+     hw_spacing_reported = true;
+     HWCheck_Report(HWC_STRIP_SPACING, "strip %u of the movie frame is followed straight by other data, with no zero byte before the next strip [ends at video memory byte 0x%05x, next byte %02x]", (unsigned)hw_strip + 1, (unsigned)((hw_hdr_pos + 2 + hw_size) & 0x7FFFF), KING_RB_Peek(hw_hdr_pos, 2 + hw_size));
+    }
+
+    // The SCSI DMA still has to write part of this transfer, up to the end of this strip: the
+    // movie is decoded ahead of the CD.  Mednafen decodes whatever KRAM holds (the previous lap
+    // of a ring, or the start of this frame with the rest old); the console has to win the same
+    // race.  Not yet seen on the console.
+    uint32 hw_dma_word;
+    if(!hw_race_reported && KING_DMAPending(hw_xfer_start, hw_hdr_pos + 2 + hw_size, &hw_dma_word))
+    {
+     hw_race_reported = true;
+     HWCheck_Report(HWC_DECODE_RACE, "strip %u of the movie frame was decoded before the disc finished loading it [disc data has reached video memory word 0x%05x; frame starts at word 0x%05x; strip at byte 0x%05x, %d bytes]", (unsigned)hw_strip + 1, (unsigned)hw_dma_word, (unsigned)((hw_xfer_start >> 1) & 0x3FFFF), (unsigned)(hw_hdr_pos & 0x7FFFF), (int)hw_size);
+    }
    }
 
    if(block_type == 0xf8 || block_type == 0xff)
@@ -925,8 +1037,9 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
 
       // A column is corrupt if either luma or chroma is both above an absolute
       // floor and well above the median of its own strip, so the test adapts to
-      // the content rather than assuming a fixed level of detail.
-      bad[c] = (v  >= RB_NOISE_FLOOR  && v  >= median   * RB_NOISE_RATIO) ||
+      // the content rather than assuming a fixed level of detail. Luma noise
+      // counts only with chroma noise beside it (RB_LUMA_CHROMA_MIN).
+      bad[c] = (v  >= RB_NOISE_FLOOR  && v  >= median   * RB_NOISE_RATIO && vc >= RB_LUMA_CHROMA_MIN) ||
                (vc >= RB_CHROMA_FLOOR && vc >= median_c * RB_NOISE_RATIO);
 
       if(bad[c] && first_bad < 0)
@@ -963,6 +1076,14 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
      // or the block ran substantially short of its declared size.
      const bool starved = (rb_starve_bytes > RB_STARVE_THRESHOLD);
      const bool condemned = (first_bad >= 0) || starved;
+
+     // The strip's data lost its place: the decoded picture measures as noise, or the data ran out before
+     // the strip's 16 columns were decoded.  Console basis: Queen of Queens (2026-07): at the strips this
+     // repair catches, the console showed a thin seam and a skip, Mednafen without the repair a band of
+     // coloured noise.  The repair above is unchanged by pcfx.hwcheck.
+     if(HWCheck_On() && condemned)
+      HWCheck_Report(HWC_STRIP_SHORT, "strip %u of the movie frame is corrupt: %s%s%s [video memory byte 0x%05x, %d bytes, %d bytes short]", (unsigned)hw_strip + 1,
+	(first_bad >= 0) ? "its picture decodes as noise" : "", ((first_bad >= 0) && starved) ? " and " : "", starved ? "its data ran out" : "", (unsigned)(hw_hdr_pos & 0x7FFFF), (int)hw_size, (int)rb_starve_bytes);
 
      if(RB_FIX_NOISY_COLUMNS && condemned && rb_row_cache_valid[row])
      {
@@ -1072,6 +1193,10 @@ void RAINBOW_DecodeBlock(bool arg_FirstDecode, bool Skip)
    // KING_RB_Fetch();
 
   BufferNoDecode: ;
+
+ if(hw_blank)
+  DecodeFormat[which_buffer] = -1;	// strict hardware check: not shown (transparent, as an empty strip)
+ hw_strip++;
 
  // Advance the strip row for EVERY block, not just decoded YUV ones.
  //

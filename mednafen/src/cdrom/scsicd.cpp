@@ -123,6 +123,7 @@ typedef struct
  uint8 data_out_want;	// Total number of bytes to buffer into data_out.
 
  bool DiscChanged;
+ bool ResetUA;	// QoQ private build: unit attention pending after a bus reset (see SCSICD_SetRST())
 
  uint8 SubQBuf[4][0xC];		// One for each of the 4 most recent q-Modes.
  uint8 SubQBuf_Last[0xC];	// The most recent q subchannel data, regardless of q-mode.
@@ -210,6 +211,14 @@ static uint32 head_pos; // not added into savestates
 
 static int32 CDReadTimer;
 
+// Called on each read with the delay charged before its data and its parts (PC-FX timing model).
+static void (*ReadDelayHook)(uint32 sa, uint32 sc, double total_ms, double seek_ms, double reset_ms, double spin_ms) = nullptr;
+
+void SCSICD_SetReadDelayHook(void (*hook)(uint32 sa, uint32 sc, double total_ms, double seek_ms, double reset_ms, double spin_ms))
+{
+ ReadDelayHook = hook;
+}
+
 // QoQ private build: PC-FX drive read-ahead model, calibrated against a 60 fps capture of a real PC-FX playing an
 // original Queen of Queens disc (Disc A intro and Disc B scenario intro).  Settings are registered in pcfx.cpp and
 // read at each READ command.
@@ -237,6 +246,25 @@ static float PCFXSeekScaleBack = 0.0f;  // not added into savestates (setting)
 static float PCFXResetMs = 0.0f;        // not added into savestates (setting)
 static int64 PCFXLastResetTS = 0;       // not added into savestates (timing only)
 static int64 PCFXLastActivityTS = 0;    // not added into savestates (timing only)
+
+// QoQ private build: based on real PC-FX hardware measurements (2026-11-30).
+//  pcfx.cd_reset_unit_attention  a bus reset with RST held 25 us or more (the SCSI-2 reset hold time) leaves a unit
+//                              attention: until REQUEST SENSE, every command but INQUIRY ends in check condition
+//                              with sense key 6, ASC 29H (SCSI-2 7.9).  The BIOS's own reset, RST set and
+//                              cleared by two writes in a row, leaves none.
+//                              Off by default: Tengai Makyo Karakuri Kakutouden stops at a black screen with it on.
+//  pcfx.cd_ahead_sectors       after a read the drive goes on reading into its buffer, at the disc's rate, up to this
+//                              many sectors.  A later read whose sectors are all in the buffer takes no seek and no
+//                              spin-up (1 to 8 ms after up to 30 s idle).  CD-DA play stops the
+//                              reading ahead but leaves the buffer as it is.
+static int64 PCFXRstRiseTS = 0;         // not added into savestates (timing only)
+static bool PCFXAheadValid = false;     // not added into savestates (timing only)
+static uint32 PCFXAheadStart = 0;       // not added into savestates (timing only)
+static int64 PCFXAheadTS = 0;           // not added into savestates (timing only)
+static int64 PCFXAheadHeld = -1;        // not added into savestates (timing only): sectors held when CD-DA play stopped
+					// the reading ahead, -1 while it goes on
+static bool PCFXAheadCarry = false;     // not added into savestates (timing only): the read in progress came from the
+					// buffer, which keeps what it holds beyond the read
 
 static int32 CDDASeekTimer; // not added into savestates
 static int32 CDAudioDelay;  // not added into savestates
@@ -308,6 +336,10 @@ static void VirtualReset(void)
 
  pce_lastsapsp_timestamp = monotonic_timestamp;
  PCFXLastResetTS = monotonic_timestamp;	// QoQ private build
+ PCFXAheadValid = false;			// QoQ private build: a bus reset empties the drive buffer
+ PCFXAheadCarry = false;
+ if(WhichSystem != SCSICD_PCE && getenv("PCFX_DRIVE_LOG"))
+  fprintf(stderr, "RST t=%.3f\n", (double)monotonic_timestamp / System_Clock);
 
  PrevHeadAddress = PrevSectorCount = SectorAddr = SectorCount = SectorIndex = 0;
  read_sec_start = read_sec = 0;
@@ -375,6 +407,24 @@ void SCSICD_SetSEL(bool set)
 
 void SCSICD_SetRST(bool set)
 {
+ // QoQ private build: unit attention after a bus reset held 25 us or more (see PCFXRstRiseTS above).  The caller
+ // runs the drive up to the write first, so monotonic_timestamp is the time of the write.
+ if(WhichSystem == SCSICD_PCFX)
+ {
+  if(set && !RST_signal)
+   PCFXRstRiseTS = monotonic_timestamp;
+  else if(!set && RST_signal)
+  {
+   const int64 hold = monotonic_timestamp - PCFXRstRiseTS;
+
+   if(hold * 1000000 >= (int64)System_Clock * 25 && MDFN_GetSettingB("pcfx.cd_reset_unit_attention"))
+    cd.ResetUA = true;
+
+   if(getenv("PCFX_DRIVE_LOG"))
+    fprintf(stderr, "RSTEND t=%.3f hold=%lld clocks ua=%d\n", (double)monotonic_timestamp / System_Clock, (long long)hold, (int)cd.ResetUA);
+  }
+ }
+
  SetkingRST(set);
  //printf("Set RST: %d\n", set);
 }
@@ -886,6 +936,14 @@ static void FinishMODESELECT6(const uint8 *data, const uint8 data_len)
         //for(uint32 i = 0; i < data_len; i++)
         // printf("0x%02x ", data[i]);
         //printf("\n");
+
+	if(getenv("PCFX_DRIVE_LOG"))
+	{
+	 fprintf(stderr, "MSEL t=%.3f", (double)monotonic_timestamp / System_Clock);
+	 for(uint32 i = 0; i < data_len; i++)
+	  fprintf(stderr, " %02x", data[i]);
+	 fprintf(stderr, "\n");
+	}
 
         if(data_len < 4)
         {
@@ -2093,6 +2151,33 @@ static void DoREADBase(uint32 sa, uint32 sc)
   // If this is not SCSICD_PCE (i.e. a PC-FX).
   CDReadTimer = ((uint64) 1 * 2048 * System_Clock) / CD_DATA_TRANSFER_RATE;
 
+  // QoQ private build: every sector of this read already in the drive buffer from its reading ahead after the
+  // previous read (pcfx.cd_ahead_sectors): no seek and no spin-up.  If the drive is still reading ahead and will
+  // reach the first sector sooner than a seek would take, it waits for it instead of seeking.
+  bool ahead_hit = false;
+  double ahead_wait_ms = -1;
+  {
+   const uint32 ahead_max = MDFN_GetSettingUI("pcfx.cd_ahead_sectors");
+
+   if(PCFXAheadValid && ahead_max && sa >= PCFXAheadStart)
+   {
+    const int64 rate = CD_DATA_TRANSFER_RATE / 2048;
+    const int64 read_so_far = (PCFXAheadHeld >= 0) ? PCFXAheadHeld : (monotonic_timestamp - PCFXAheadTS) * rate / System_Clock;
+    const int64 ahead = std::min<int64>(ahead_max, std::max<int64>(0, read_so_far));
+
+    ahead_hit = ((int64)sa + sc) <= ((int64)PCFXAheadStart + ahead);
+
+    if(!ahead_hit && PCFXAheadHeld < 0 && read_so_far < (int64)ahead_max)
+    {
+     const double done = (double)(monotonic_timestamp - PCFXAheadTS) * rate / System_Clock;
+
+     ahead_wait_ms = std::max<double>(0.0, ((double)sa - PCFXAheadStart - done) * 1000.0 / rate);
+    }
+   }
+   PCFXAheadValid = false;
+   PCFXAheadCarry = ahead_hit;
+  }
+
   // QoQ private build: PC-FX seek-latency model (stock leaves this unmodeled).
   // Adds laser-head seek latency from the PC Engine seek curve (get_pce_cd_seek_ms), so a jump to a new
   // clip's LBA earns a real gap (the hardware input window). The raw curve has a floor of about 200ms
@@ -2112,15 +2197,95 @@ static void DoREADBase(uint32 sa, uint32 sc)
   // in the same least-squares fit.
   const float seek_scale = MDFN_GetSettingF("pcfx.cd_seek_scale");
   PCFXSeekScaleBack = MDFN_GetSettingF("pcfx.cd_seek_scale_back");
-  seekms = get_pce_cd_seek_ms(head_pos, sa) * ((sa < head_pos) ? PCFXSeekScaleBack : seek_scale);
+  // 2026-11-27: pcfx.cd_seek_floor_scale scales the curve's floor (its value for a same-spot read)
+  // apart from the travel above it, for forward seeks.  On the console a seek across
+  // the disc needs more travel time than 0.35 of the curve, while a same-spot read fits 0.35.  A negative value (the default) uses pcfx.cd_seek_scale for both,
+  // as before.
+  // 2026-11-27: pcfx.cd_seek_model 1 (the default) replaces the scaled PC Engine curve by seek
+  // times measured on a real PC-FX.  The PC Engine curve is kept only as
+  // the measure of distance: x is its value for this seek less its value for a same-spot read at
+  // the head position, and the tables give the PC-FX time for x.  Between rows the time is interpolated.  Rows for seeks of 2000 to 21000 sectors come
+  // from load gaps of a commercial disc, not from single-seek figures.  One console (new laser);
+  // another drive may differ.
+  // pcfx.cd_seek_model 0 is the scaled PC Engine curve as before.
+  if(MDFN_GetSettingUI("pcfx.cd_seek_model") == 1)
+  {
+   static const double fwd[][2] = {
+    {    0,   0 },	// same spot
+    {  183, 140 },	// 200 sectors on
+    {  285, 215 },	// 2500 sectors on: load gaps (see below)
+    {  592, 240 },	// 21000 sectors on: load gaps
+    {  678, 494 },	// 46000 sectors on
+    { 1003, 542 },	// 78000 sectors on
+    { 1283, 667 },	// 124000 sectors on
+   };
+   static const double back[][2] = {
+    {    0, 110 },	// 1 to 10 sectors back
+    {  183, 140 },	// 520 sectors back
+    {  274, 228 },	// 2200 sectors back: load gaps
+    {  530, 582 },	// 15000 sectors back: load gaps
+    { 1183, 786 },	// 124000 sectors back
+   };
+   // "Load gaps" rows are not single-seek figures.  They are fitted to nine load gaps of Queen
+   // of Queens on a console (60 fps capture, 2026-11-03), each holding one to ten seeks of 500
+   // to 21100 sectors: disc A boot 11.484 s, title to menu 1.616 s, match load 14.083 s; disc B
+   // boot 11.634 s, title to menu 0.833 s and 0.883 s, Scenario start 2.533 s, intro end to
+   // wrestler select 1.367 s, match load 10.717 s.  2026-11-28: refitted from emulator runs of
+   // all nine with PCFX_DRIVE_LOG (smallest worst-case error, fewest changes); every gap within
+   // 0.101 s.  The console's disc B boot is 0.150 s longer than its disc A boot with shorter
+   // seeks, so no table brings both boots closer than about 0.10 s.
+   const double (*t)[2] = (sa < head_pos) ? back : fwd;
+   const int n = (sa < head_pos) ? 5 : 7;
+   double x = get_pce_cd_seek_ms(head_pos, sa) - get_pce_cd_seek_ms(head_pos, head_pos);
+   int i = 1;
+
+   if(x < 0)
+    x = 0;
+   while(i < n - 1 && x > t[i][0])
+    i++;
+   seekms = t[i - 1][1] + (x - t[i - 1][0]) * (t[i][1] - t[i - 1][1]) / (t[i][0] - t[i - 1][0]);
+  }
+  else
+  {
+   const float floor_scale = MDFN_GetSettingF("pcfx.cd_seek_floor_scale");
+   const double raw = get_pce_cd_seek_ms(head_pos, sa);
+
+   if(sa < head_pos)
+    seekms = raw * PCFXSeekScaleBack;
+   else if(floor_scale < 0)
+    seekms = raw * seek_scale;
+   else
+   {
+    const double floor_ms = get_pce_cd_seek_ms(head_pos, head_pos);
+    seekms = floor_ms * floor_scale + ((raw > floor_ms) ? (raw - floor_ms) * seek_scale : 0);
+   }
+  }
+
+  bool ahead_stream = false;
+
+  if(ahead_hit)
+   seekms = 0;
+  else if(ahead_wait_ms >= 0 && ahead_wait_ms < seekms)
+  {
+   seekms = ahead_wait_ms;
+   ahead_stream = true;
+  }
+
+  const double log_base_ms = seekms;
+  double log_reset_ms = 0, log_spin_ms = 0, log_idle_s = 0;
+  const double log_x = get_pce_cd_seek_ms(head_pos, sa) - get_pce_cd_seek_ms(head_pos, head_pos);
+  const uint32 log_head = head_pos;
 
   // Drive still re-initialising after a SCSI bus reset: no data until pcfx.cd_reset_ms after the reset.
   PCFXResetMs = MDFN_GetSettingF("pcfx.cd_reset_ms");
   {
    const double since_reset_ms = (double)(monotonic_timestamp - PCFXLastResetTS) * 1000.0 / System_Clock;
 
-   if(since_reset_ms >= 0 && since_reset_ms < PCFXResetMs)
-    seekms += PCFXResetMs - since_reset_ms;
+   if(!ahead_hit && !ahead_stream && since_reset_ms >= 0 && since_reset_ms < PCFXResetMs)
+   {
+    log_reset_ms = PCFXResetMs - since_reset_ms;
+    seekms += log_reset_ms;
+   }
   }
 
   // Spindle slowed after a long idle: spin-up delay grows with the idle time beyond pcfx.cd_spindown_s.
@@ -2128,10 +2293,30 @@ static void DoREADBase(uint32 sa, uint32 sc)
    const double idle_s = (double)(monotonic_timestamp - PCFXLastActivityTS) / System_Clock;
    const double spindown_s = MDFN_GetSettingF("pcfx.cd_spindown_s");
 
-   if(idle_s > spindown_s)
-    seekms += std::min<double>((idle_s - spindown_s) * MDFN_GetSettingF("pcfx.cd_spinup_ms_per_s"), MDFN_GetSettingF("pcfx.cd_spinup_max_ms"));
+   log_idle_s = idle_s;
+   if(!ahead_hit && !ahead_stream && idle_s > spindown_s)
+   {
+    log_spin_ms = std::min<double>((idle_s - spindown_s) * MDFN_GetSettingF("pcfx.cd_spinup_ms_per_s"), MDFN_GetSettingF("pcfx.cd_spinup_max_ms"));
+    seekms += log_spin_ms;
+   }
   }
   PCFXLastActivityTS = monotonic_timestamp;
+
+  // PCFX_DRIVE_LOG=1 in the environment prints one line per read command to stderr: emulated time,
+  // head position, target sector, sector count, distance measure x, and the seek, reset and spin-up
+  // time charged.  For fitting against console captures.
+  {
+   static int drive_log = -1;
+
+   if(drive_log < 0)
+    drive_log = getenv("PCFX_DRIVE_LOG") ? 1 : 0;
+   if(drive_log)
+    fprintf(stderr, "DRV t=%.3f head=%u sa=%u n=%u x=%.1f seek=%.1f reset=%.1f spin=%.1f idle=%.2f ahead=%d\n",
+	(double)monotonic_timestamp / System_Clock, (unsigned)log_head, (unsigned)sa, (unsigned)sc, log_x, log_base_ms, log_reset_ms, log_spin_ms, log_idle_s, ahead_hit ? 1 : (ahead_stream ? 2 : 0));
+  }
+
+  if(ReadDelayHook)
+   ReadDelayHook(sa, sc, seekms, log_base_ms, log_reset_ms, log_spin_ms);
 
   CDReadTimer += ((uint64) System_Clock * seekms) / 1000;
 
@@ -2779,6 +2964,9 @@ static INLINE void RunCDDA(uint32 system_timestamp, int32 run_time)
       Cur_CDIF->ReadRawSector(tmpbuf, read_sec);	//, read_sec_end, read_sec_start);
       head_pos = read_sec;
       PCFXLastActivityTS = monotonic_timestamp;	// QoQ private build: drive activity (spin-down model)
+      // QoQ private build: CD-DA play moves the head off the data; the buffer keeps what it holds.
+      if(PCFXAheadValid && PCFXAheadHeld < 0)
+       PCFXAheadHeld = std::max<int64>(0, (monotonic_timestamp - PCFXAheadTS) * (CD_DATA_TRANSFER_RATE / 2048) / System_Clock);
 
       for(int i = 0; i < 588 * 2; i++)
        cdda.CDDASectorBuffer[i] = MDFN_de16lsb(&tmpbuf[i * 2]);
@@ -3077,6 +3265,32 @@ static INLINE void RunCDRead(uint32 system_timestamp, int32 run_time)
      SectorCount--;
      PCFXLastActivityTS = monotonic_timestamp;	// QoQ private build: drive activity (spin-down model)
 
+     if(WhichSystem == SCSICD_PCFX && !SectorCount)
+     {
+      // QoQ private build: the drive reads on into its buffer from here (pcfx.cd_ahead_sectors).
+      const int64 rate = CD_DATA_TRANSFER_RATE / 2048;
+
+      if(PCFXAheadCarry)
+      {
+       // Read from the buffer: what the buffer held beyond this read stays, and reading ahead goes on from there.
+       const int64 old_extent = (PCFXAheadHeld >= 0) ? PCFXAheadHeld : std::min<int64>(MDFN_GetSettingUI("pcfx.cd_ahead_sectors"), (monotonic_timestamp - PCFXAheadTS) * rate / System_Clock);
+       const int64 extent = std::max<int64>(0, (int64)PCFXAheadStart + old_extent - SectorAddr);
+
+       if(PCFXAheadHeld >= 0)
+        PCFXAheadHeld = extent;
+       else
+        PCFXAheadTS = monotonic_timestamp - extent * System_Clock / rate;
+      }
+      else
+      {
+       PCFXAheadTS = monotonic_timestamp;
+       PCFXAheadHeld = -1;
+      }
+      PCFXAheadValid = true;
+      PCFXAheadCarry = false;
+      PCFXAheadStart = SectorAddr;
+     }
+
      if(CurrentPhase != PHASE_DATA_IN)
       ChangePhase(PHASE_DATA_IN);
 
@@ -3244,9 +3458,30 @@ uint32 SCSICD_Run(scsicd_timestamp_t system_timestamp)
 	CommandCCError(SENSEKEY_UNIT_ATTENTION, NSE_DISC_CHANGED);
 	cd.DiscChanged = false;
        }
+       else if(cd.ResetUA && cd.command_buffer[0] != 0x03 && cd.command_buffer[0] != 0x12)
+       {
+	// QoQ private build: unit attention after a bus reset (SCSICD_SetRST()).  As in SCSI-2 7.9, it stays until
+	// the initiator sends REQUEST SENSE, and every other command but INQUIRY ends in check condition until then.
+	CommandCCError(SENSEKEY_UNIT_ATTENTION, 0x29);
+       }
        else
        {
+	if(cd.ResetUA && cd.command_buffer[0] == 0x03)
+	{
+	 // QoQ private build: REQUEST SENSE with the unit attention still pending reports it and clears it.
+	 cd.key_pending = SENSEKEY_UNIT_ATTENTION;
+	 cd.asc_pending = 0x29;
+	 cd.ascq_pending = 0x00;
+	 cd.fru_pending = 0x00;
+	 cd.ResetUA = false;
+	}
+
 	bool prev_ps = (cdda.CDDAStatus == CDDASTATUS_PLAYING || cdda.CDDAStatus == CDDASTATUS_SCANNING);
+
+	if(WhichSystem != SCSICD_PCE && getenv("PCFX_DRIVE_LOG"))
+	 fprintf(stderr, "CMD t=%.3f %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x cdda=%d\n", (double)monotonic_timestamp / System_Clock,
+		cd.command_buffer[0], cd.command_buffer[1], cd.command_buffer[2], cd.command_buffer[3], cd.command_buffer[4],
+		cd.command_buffer[5], cd.command_buffer[6], cd.command_buffer[7], cd.command_buffer[8], cd.command_buffer[9], (int)cdda.CDDAStatus);
 
         cmd_info_ptr->func(cd.command_buffer);
 
@@ -3537,6 +3772,7 @@ void SCSICD_StateAction(StateMem* sm, const unsigned load, const bool data_only,
   SFVARN(cd.data_out_want, "data_out_want"),
 
   SFVARN(cd.DiscChanged, "DiscChanged"),
+  SFVARN(cd.ResetUA, "ResetUA"),
 
   SFVAR(cdda.PlayMode),
   SFPTR16(cdda.CDDASectorBuffer, 1176),
@@ -3595,6 +3831,8 @@ void SCSICD_StateAction(StateMem* sm, const unsigned load, const bool data_only,
   // no reset pending, so the first read after a load gets no extra delay.
   PCFXLastActivityTS = monotonic_timestamp;
   PCFXLastResetTS = monotonic_timestamp - (int64)System_Clock * 60;
+  PCFXAheadValid = false;
+  PCFXAheadCarry = false;
 
   if(load < 0x0935)
    cdda.CDDADiv /= 2;

@@ -44,6 +44,7 @@
 #include "input.h"
 #include "Joystick.h"
 #include "video.h"
+#include "menu.h"
 #include "opengl.h"
 #include "shader.h"
 #include "sound.h"
@@ -138,8 +139,32 @@ static const MDFNSetting_EnumList FPSPos_List[] =
  { NULL, 0 },
 };
 
+static const MDFNSetting_EnumList MenuTheme_List[] =
+{
+ { "dark", 0, gettext_noop("Dark.") },
+ { "light", 1, gettext_noop("Light.") },
+ { "classic", 2, gettext_noop("Classic (Dear ImGui's blue).") },
+
+ { NULL, 0 },
+};
+
 static const MDFNSetting DriverSettings[] =
 {
+  { "menu.scale", MDFNSF_NOFLAGS, gettext_noop("Size of the built-in menu."), gettext_noop("0 follows the display's scaling (on Windows, the Scale setting under Settings > Display). 1 is 100%, 1.5 is 150% and so on."), MDFNST_FLOAT, "0", "0", "4" },
+  { "menu.systems", MDFNSF_NOFLAGS, gettext_noop("Systems listed under All settings in the built-in menu."), gettext_noop("Short names separated by spaces, as \"pce pcfx\".  Empty lists every system.  Set from the menu's Choose systems page."), MDFNST_STRING, "" },
+  { "menu.theme", MDFNSF_NOFLAGS, gettext_noop("Colours of the built-in menu."), NULL, MDFNST_ENUM, "dark", NULL, NULL, NULL, NULL, MenuTheme_List },
+  { "menu.tooltips", MDFNSF_NOFLAGS, gettext_noop("Show explanations when the pointer rests on a part of the menu."), NULL, MDFNST_BOOL, "1" },
+  { "menu.list_font_scale", MDFNSF_NOFLAGS, gettext_noop("Size of the text in the game lists."), gettext_noop("1 is the menu's own size, 1.5 is half as large again, and so on."), MDFNST_FLOAT, "1", "0.5", "3" },
+  { "menu.gamepad", MDFNSF_REQUIRES_RESTART, gettext_noop("Use a gamepad to move through the menu and the game list."), gettext_noop("D-pad moves, A chooses or starts a game, B goes back.  Mednafen's own button mappings are separate."), MDFNST_BOOL, "1" },
+  { "menu.nav.up", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: up"), gettext_noop("A pad control that moves up the game list, as well as the D-pad."), MDFNST_STRING, "" },
+  { "menu.nav.down", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: down"), NULL, MDFNST_STRING, "" },
+  { "menu.nav.page_up", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: page up"), NULL, MDFNST_STRING, "" },
+  { "menu.nav.page_down", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: page down"), NULL, MDFNST_STRING, "" },
+  { "menu.nav.folder_previous", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: previous game folder"), gettext_noop("On the Browse tab, the folder above."), MDFNST_STRING, "" },
+  { "menu.nav.folder_next", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: next game folder"), NULL, MDFNST_STRING, "" },
+  { "menu.nav.start", MDFNSF_CAT_INPUT_MAPPING, gettext_noop("Game list: start the game selected"), gettext_noop("As well as A."), MDFNST_STRING, "" },
+  { "menu.scanline_level", MDFNSF_NOFLAGS, gettext_noop("Strength of Mednafen's own scanlines when the menu's Scanlines switch turns them on."), gettext_noop("In %, as <system>.scanlines.  Used with shaders that draw no scanlines of their own.  Turning the switch off remembers the strength in use."), MDFNST_UINT, "30", "1", "100" },
+
   { "input.joystick.global_focus", MDFNSF_NOFLAGS, gettext_noop("Update physical joystick(s) internal state in Mednafen even when Mednafen lacks OS focus."), NULL, MDFNST_BOOL, "1" },
   { "input.joystick.axis_threshold", MDFNSF_NOFLAGS, gettext_noop("Analog axis binary press detection threshold."), gettext_noop("Threshold for detecting a digital-like \"button\" press on analog axis, in percent."), MDFNST_FLOAT, "75", "0", "100" },
   { "input.autofirefreq", MDFNSF_NOFLAGS, gettext_noop("Auto-fire frequency."), gettext_noop("Auto-fire frequency = GameSystemFrameRateHz / (value + 1)"), MDFNST_UINT, "3", "0", "1000" },
@@ -425,6 +450,14 @@ void Mednafen::MDFND_OutputNotice(MDFN_NoticeType t, const char* s) noexcept
 {
  bool did_message_box = false;
 
+ if(t != MDFN_NOTICE_STATUS)
+ {
+  Menu_NoteNotice(t == MDFN_NOTICE_ERROR, s);
+  Menu_Log((t == MDFN_NOTICE_ERROR) ? "Error: " : "Warning: ");
+  Menu_Log(s);
+  Menu_Log("\n");
+ }
+
  if(RemoteOn)
  {
   if(t == MDFN_NOTICE_ERROR)
@@ -477,6 +510,8 @@ void Mednafen::MDFND_OutputNotice(MDFN_NoticeType t, const char* s) noexcept
 
 void Mednafen::MDFND_OutputInfo(const char *s) noexcept
 {
+ Menu_Log(s);
+
  if(RemoteOn)
   Remote_SendInfoMessage(s);
  else
@@ -928,13 +963,11 @@ static bool DoArgs(int argc, char *argv[], char **filename)
         };
 
 	const char *usage_string = _("Usage: %s [OPTION]... [FILE]\n");
+	// No arguments: the built-in game list starts.
 	if(argc <= 1)
 	{
-	 MDFN_Notify(MDFN_NOTICE_ERROR, _("No command-line arguments specified."));
-	 fprintf(stderr, "\n");
-	 fprintf(stderr, usage_string, argv[0]);
-	 fprintf(stderr, _("\tPlease refer to the documentation for option parameters and usage.\n\n"));
-	 return false;
+	 *filename = NULL;
+	 return true;
 	}
 	else
 	{
@@ -964,6 +997,9 @@ static bool DoArgs(int argc, char *argv[], char **filename)
 	  PrintConfigMacros();
 	  return false;
 	 }
+
+	 // Test and benchmark options run without a game and then exit, as before.
+	 const bool ran_tool = exptestspath || swiftresamptest || owlresamptest || vidbench || cdtestpath;
 
 	 if(exptestspath)
 	 {
@@ -997,11 +1033,9 @@ static bool DoArgs(int argc, char *argv[], char **filename)
 	 if(dsfn || dmfn)
 	  return false;
 
+	 // No game on the command line: the built-in game list starts instead.
 	 if(*filename == NULL)
-	 {
-	  MDFN_Notify(MDFN_NOTICE_ERROR, _("No game filename specified!"));
-	  return false;
-	 }
+	  return !ran_tool;
 	}
 	return true;
 }
@@ -1192,6 +1226,8 @@ static void CloseGame(void)
 
 static void GameThread_HandleEvents(void);
 static int volatile NeedExitNow = 0;	// Set 'true' in various places, including signal handler.
+static int volatile NeedCloseGame = 0;	// Back to the game list (main thread only).
+static bool FromLauncher = false;	// Started without a game, so the game list is the home screen.
 double CurGameSpeed = 1;
 
 void MainRequestExit(void)
@@ -1619,6 +1655,9 @@ void PumpWrap(void)
 
  while(SDL_PollEvent(&event))
  {
+  if(Menu_MT_Event(&event))
+   continue;
+
   if(CheatIF_Active())
    CheatIF_MT_EventHook(&event);
 
@@ -1670,9 +1709,15 @@ void PumpWrap(void)
 	 case CEVT_WANT_EXIT:
 		if(!Netplay_TryTextExit())
 		{
-		 SDL_Event evt;
-		 evt.quit.type = SDL_QUIT;
-		 SDL_PushEvent(&evt);
+		 // Started from the game list: the exit key goes back to it.
+		 if(FromLauncher && CurGame)
+		  NeedCloseGame = 1;
+		 else
+		 {
+		  SDL_Event evt;
+		  evt.quit.type = SDL_QUIT;
+		  SDL_PushEvent(&evt);
+		 }
 		}
 		break;
 
@@ -1706,6 +1751,15 @@ void PumpWrap(void)
 	break;
   }
  }
+
+ if(Menu_MT_InputModeChanged())
+  NeededWMInputBehavior_Dirty = true;
+
+ if(Menu_MT_TakeQuitRequest())
+  NeedExitNow = 1;
+
+ if(Menu_MT_TakeCloseGameRequest() && CurGame)
+  NeedCloseGame = 1;
 
  if(!CurGame)
   GameThread_HandleEvents();
@@ -1956,6 +2010,13 @@ static void SaveSettings(void)
  MDFNI_SaveSettings(npath.c_str());
 }
 
+// The built-in menu saves after every change, so nothing is lost if Mednafen
+// is closed abnormally.
+void MainSaveSettings(void)
+{
+ SaveSettings();
+}
+
 #ifdef WIN32
 static bool MSW_GetArgcArgv(int *argc, char ***argv)
 {
@@ -2017,6 +2078,117 @@ static INLINE void set_mingw_app_type(int value)
 
 __attribute__((force_align_arg_pointer))	// Not sure what's going on to cause this to be needed.
 #endif
+static void StartGame(void);
+
+// The game list.  Returns when a game has started or Mednafen should quit.
+static void RunLauncher(void)
+{
+	Menu_MT_SetLauncher(true);
+
+	while(!NeedExitNow)
+	{
+	 std::string path;
+
+	 PumpWrap();
+
+	 if(Menu_MT_TakeLaunchRequest(&path))
+	 {
+	  bool ok = false;
+
+	  try
+	  {
+	   ok = LoadGame(nullptr, path.c_str());
+	  }
+	  catch(std::exception& e)
+	  {
+	   MDFND_OutputNotice(MDFN_NOTICE_ERROR, e.what());
+	  }
+
+	  if(ok)
+	  {
+	   Menu_MT_LaunchSucceeded(path);
+	   Menu_MT_SetLauncher(false);
+	   StartGame();
+	   return;
+	  }
+
+	  CloseGame();
+	  Menu_MT_LaunchFailed(path);
+	 }
+
+	 if(!Video_LauncherFrame())
+	 {
+	  NeedExitNow = 1;
+	  break;
+	 }
+
+	 Time::SleepMS(1);
+	}
+
+	Menu_MT_SetLauncher(false);
+}
+
+// Starts the game thread for the game LoadGame() just loaded.
+static void StartGame(void)
+{
+         NeedVideoSync = 1;	// Set to 1 before creating game thread.
+	 //
+	 //
+	 const uint64 vt_affinity = MDFN_GetSettingUI("affinity.video");
+         const uint64 gt_affinity = MDFN_GetSettingUI("affinity.emu");
+
+	 GameThreadRun = 1;
+	 GameThread = MThreading::Thread_Create(GameLoop, NULL, "MDFN Emulation");
+
+	 if(gt_affinity)
+	  MThreading::Thread_SetAffinity(GameThread, gt_affinity);
+
+	 if(vt_affinity)
+	  MThreading::Thread_SetAffinity(NULL, vt_affinity);
+	 //
+	 //
+	 //
+	 uint32 pitch32 = CurGame->fb_width; 
+	 MDFN_PixelFormat nf(MDFN_PixelFormat::ABGR32_8888);
+
+         for(int i = 0; i < 2; i++)
+	 {
+	  SoftFB[i].surface.reset(new MDFN_Surface(NULL, CurGame->fb_width, CurGame->fb_height, pitch32, nf));
+	  SoftFB[i].lw.reset(new int32[CurGame->fb_height]);
+	  memset(SoftFB[i].lw.get(), 0, sizeof(int32) * CurGame->fb_height);
+
+	  SoftFB[i].surface->Fill(0, 0, 0, 0);
+
+	  //
+	  // Debugger step mode, cheat interface, and frame advance mode rely on the previous backbuffer being valid in certain situations.  Initialize some stuff here so that
+	  // reliance will still work even immediately after startup.
+	  SoftFB[i].rect.w = std::min<int32>(16, SoftFB[i].surface->w);
+	  SoftFB[i].rect.h = std::min<int32>(16, SoftFB[i].surface->h);
+	  SoftFB[i].lw[0] = ~0;
+	 }
+
+         FPS_Init(MDFN_GetSettingUI("fps.position"), MDFN_GetSettingUI("fps.scale"), MDFN_GetSettingUI("fps.font"), MDFN_GetSettingUI("fps.textcolor"), MDFN_GetSettingUI("fps.bgcolor"));
+	 if(MDFN_GetSettingB("fps.autoenable"))
+          FPS_ToggleView();
+}
+
+// Stops and closes the running game.
+static void StopGame(void)
+{
+	CloseGame();
+
+	FPS_Kill();
+
+	for(int i = 0; i < 2; i++)
+	{
+	 SoftFB[i].surface.reset(nullptr);
+	 SoftFB[i].lw.reset(nullptr);
+	}
+
+	VTReady.store(-1, std::memory_order_release);
+	NeedVideoSync = 0;
+}
+
 int main(int argc, char *argv[])
 {
 	// SuppressErrorPopups must be set very early.
@@ -2277,6 +2449,7 @@ int main(int argc, char *argv[])
         EVMutex = MThreading::Mutex_Create();
 
 	VTWakeupSem = MThreading::Sem_Create();
+	Menu_Init();
 	//
 	Video_Init();
 	//
@@ -2306,48 +2479,10 @@ for(int zgi = 1; zgi < argc; zgi++)// start game load test loop
 
  try
  {
-        if(LoadGame(force_module_arg, needie))
-        {
-         NeedVideoSync = 1;	// Set to 1 before creating game thread.
-	 //
-	 //
-	 const uint64 vt_affinity = MDFN_GetSettingUI("affinity.video");
-         const uint64 gt_affinity = MDFN_GetSettingUI("affinity.emu");
-
-	 GameThreadRun = 1;
-	 GameThread = MThreading::Thread_Create(GameLoop, NULL, "MDFN Emulation");
-
-	 if(gt_affinity)
-	  MThreading::Thread_SetAffinity(GameThread, gt_affinity);
-
-	 if(vt_affinity)
-	  MThreading::Thread_SetAffinity(NULL, vt_affinity);
-	 //
-	 //
-	 //
-	 uint32 pitch32 = CurGame->fb_width; 
-	 MDFN_PixelFormat nf(MDFN_PixelFormat::ABGR32_8888);
-
-         for(int i = 0; i < 2; i++)
-	 {
-	  SoftFB[i].surface.reset(new MDFN_Surface(NULL, CurGame->fb_width, CurGame->fb_height, pitch32, nf));
-	  SoftFB[i].lw.reset(new int32[CurGame->fb_height]);
-	  memset(SoftFB[i].lw.get(), 0, sizeof(int32) * CurGame->fb_height);
-
-	  SoftFB[i].surface->Fill(0, 0, 0, 0);
-
-	  //
-	  // Debugger step mode, cheat interface, and frame advance mode rely on the previous backbuffer being valid in certain situations.  Initialize some stuff here so that
-	  // reliance will still work even immediately after startup.
-	  SoftFB[i].rect.w = std::min<int32>(16, SoftFB[i].surface->w);
-	  SoftFB[i].rect.h = std::min<int32>(16, SoftFB[i].surface->h);
-	  SoftFB[i].lw[0] = ~0;
-	 }
-
-         FPS_Init(MDFN_GetSettingUI("fps.position"), MDFN_GetSettingUI("fps.scale"), MDFN_GetSettingUI("fps.font"), MDFN_GetSettingUI("fps.textcolor"), MDFN_GetSettingUI("fps.bgcolor"));
-	 if(MDFN_GetSettingB("fps.autoenable"))
-          FPS_ToggleView();
-        }
+        if(!needie)
+         FromLauncher = true;
+        else if(LoadGame(force_module_arg, needie))
+         StartGame();
 	else
 	{
 	 ret = -1;
@@ -2361,7 +2496,15 @@ for(int zgi = 1; zgi < argc; zgi++)// start game load test loop
   NeedExitNow = 1;
  }
 
-	while(MDFN_LIKELY(!NeedExitNow))
+	Menu_MT_SetCanCloseGame(FromLauncher);
+
+	for(;;)
+	{
+	 // No game: the game list runs until a game starts or Mednafen quits.
+	 if(!CurGame && !NeedExitNow)
+	  RunLauncher();
+
+	while(MDFN_LIKELY(!NeedExitNow) && !NeedCloseGame)
 	{
 	 MThreading::Mutex_Lock(VTMutex);	/* Lock mutex */
 
@@ -2435,14 +2578,14 @@ for(int zgi = 1; zgi < argc; zgi++)// start game load test loop
 	//
 	//
 	//
-	CloseGame();
+	StopGame();
 
-	FPS_Kill();
+	// "Close game" (or the exit key) after starting from the game list goes
+	// back to the game list; anything else quits.
+	if(NeedExitNow || !FromLauncher)
+	 break;
 
-	for(int i = 0; i < 2; i++)
-	{
-	 SoftFB[i].surface.reset(nullptr);
-	 SoftFB[i].lw.reset(nullptr);
+	NeedCloseGame = 0;
 	}
 #if 0
 } // end game load test loop
@@ -2672,6 +2815,7 @@ static bool MDFND_Update(int WhichVideoBuffer, int16 *Buffer, int Count)
 
  GameThread_HandleEvents();
  Input_Update();
+ Menu_GT_Update();
 
  if(RemoteOn)
   CheckForSTDIOMessages();	// Note: This function may change settings, and disable sound.

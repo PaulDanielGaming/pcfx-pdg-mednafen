@@ -40,24 +40,7 @@
 #include <cmath>
 #include "king.h"
 
-// ---- NTSC composite/S-Video signal simulation (Paul Daniel) ----
-// Built on snes_ntsc by Shay Green (blargg), Copyright (C) 2006-2007 Shay
-// Green, licensed LGPL. The library is vendored in ntsc/; its own licence
-// notices are in snes_ntsc.inc and snes_ntsc_impl.h. Local changes to it are
-// confined to snes_ntsc_config.h, and to snes_ntsc.h and snes_ntsc.inc, where
-// the colour table is widened from 0x2000 to 0x10000 entries so the index no
-// longer discards the low bit of each channel. snes_ntsc_impl.h is unmodified.
-//
-// It recreates the analog bandwidth limiting and chroma bleed that a CRT
-// performs, which is what fills in hard luma edges instead of merely blurring
-// them. See pcfx.ntsc* settings.
-#include "ntsc/snes_ntsc.h"
-// Compiled straight into this translation unit so no build-system change is
-// needed - the CI workflow runs configure+make without autoreconf, so an
-// edit to Makefile.am.inc would never take effect.
-#include "ntsc/snes_ntsc.inc"
-
-static double PCFX_ChromaGain = 0.96;   // pcfx.chroma_gain
+static double PCFX_ChromaGain = 0.93;   // pcfx.chroma_gain
 static uint8 PCFX_GammaLUT[256];
 
 static void PCFX_RebuildGammaLUT(double gamma)
@@ -74,42 +57,10 @@ static void PCFX_RebuildGammaLUT(double gamma)
  }
 }
 
-
-
-static snes_ntsc_t* PCFX_NTSC = NULL;
-static int PCFX_NTSC_BurstPhase = 0;
-// Low-frequency response of the filter as a 3x3 matrix, 8.8 fixed point.
-// A per-channel scalar is not enough: the filter works in YIQ, so a change
-// in one input channel moves all three output channels, and the chroma gain
-// differs from the luma gain. Measured at init by perturbing each channel of
-// a flat field in turn, so it tracks whichever preset and tuning offsets are
-// in use.
-// Impulse response of the filter: how one input pixel's contribution is
-// spread across the output. Measured at init, per alignment phase, because
-// 256 input pixels map to 602 output pixels and the weighting differs by
-// phase. Used to distribute the quantiser residual the same way the filter
-// distributes the signal, instead of a plain linear interpolation.
-enum { PCFX_NTSC_IR_TAPS = 16, PCFX_NTSC_IR_MID = 6 };
-static int PCFX_NTSC_IR[3][PCFX_NTSC_IR_TAPS];
-// Edge gate thresholds, pcfx.ntsc.edge_lo / edge_hi.
-static int PCFX_NTSC_EdgeLo = 14, PCFX_NTSC_EdgeHi = 44;
-// Constant term of the filter's tone curve, 8.8 fixed point. With the
-// response matrix above this maps an unfiltered pixel onto the same tone
-// curve the filter produces, so the edge gate can blend between the two
-// without introducing a brightness step where it opens and closes.
-static int PCFX_NTSC_Off[3] = { 0, 0, 0 };
-static int PCFX_NTSC_Resp[3][3] =
-{
- { 256, 0, 0 },
- { 0, 256, 0 },
- { 0, 0, 256 }
-};
-enum { PCFX_NTSC_IN_W = 256 };
-enum { PCFX_NTSC_OUT_W = SNES_NTSC_OUT_WIDTH(PCFX_NTSC_IN_W) };   // 256 -> 602
-
 #include <mednafen/cdrom/scsicd.h>
 #include "interrupt.h"
 #include "rainbow.h"
+#include "hwcheck.h"
 #include "soundbox.h"
 #include "input.h"
 #include "timer.h"
@@ -415,6 +366,10 @@ static void DoHBlankVCECaching(void)
 
  fx_vce.dot_clock = (bool)(fx_vce.picture_mode & 0x08);
  fx_vce.dot_clock_ratio = (fx_vce.picture_mode & 0x08) ? 3 : 4;
+
+ // Line length for the HuC6270 sprite limit (VDC::SetLineQuarterDots()).
+ for(unsigned chip = 0; chip < 2; chip++)
+  fx_vdc_chips[chip]->SetLineQuarterDots(fx_vce.dot_clock ? 1820 : 1365);
 
  for(int i = 0; i < 2; i++)
   dest->priority[i] = source->priority[i];
@@ -761,13 +716,204 @@ uint8 KING_RB_Fetch(void)
  return(ret);
 }
 
-static void DoRealDMA(uint8 db)
+// Hardware checks (hwcheck.h): the byte position the next KING_RB_Fetch() reads, and a byte at an
+// offset from a position, read without moving the RAINBOW read position.
+uint32 KING_RB_ReadPos(void)
+{
+ return king->RAINBOWKRAMReadPos;
+}
+
+uint8 KING_RB_Peek(uint32 pos, uint32 offset)
+{
+ const uint32 p = ((pos + offset) & 0x3FFFF) | (pos & 0x40000);
+
+ return king->RainbowPagePtr[(p >> 1) & 0x3FFFF] >> ((p & 1) * 8);
+}
+
+// HWC_DECODE_RACE.  Each KRAM word records which arming of the SCSI DMA last wrote it.  At the
+// start of a RAINBOW transfer KING_HWTransferStart notes whether the DMA armed now wrote the
+// transfer's first word before RAINBOW read it: the frame is being loaded by that read.
+// KING_DMAPending is then true when that DMA, still armed, writes the KRAM page and half RAINBOW
+// reads and its next word lies after from_byte and before to_byte (byte positions as
+// KING_RB_ReadPos): RAINBOW is about to decode part of the frame the CD has not written yet.
+// A DMA that only refills memory behind a frame RAINBOW has already started on (Hudson's Zenki
+// FX) is not a race.  RAINBOW's reads and the DMA's writes both wrap within one 0x20000-word half
+// of KRAM, so the range is taken within that half.  *dma_word is the DMA's next KRAM word.
+static uint32 HWDMAArm;			// arming count of the SCSI DMA (register 0x0B writes)
+static uint32 HWDMAStamp[2][0x40000];	// per KRAM page and word: the arming that last wrote it
+static bool HWXferLoading;		// the current transfer's first word came from the armed DMA
+
+void KING_HWTransferStart(uint32 from_byte)
+{
+ const unsigned page = (king->PageSetting & 0x1000) ? 1 : 0;
+
+ HWXferLoading = HWDMAArm && HWDMAStamp[page][(from_byte >> 1) & 0x3FFFF] == HWDMAArm;
+}
+
+bool KING_DMAPending(uint32 from_byte, uint32 to_byte, uint32* dma_word)
+{
+ if(!(king->DMAStatus & 0x1) || !HWXferLoading || king->DMAPagePtr != king->RainbowPagePtr)
+  return false;
+
+ const uint32 w = king->DMATransferAddr & 0x3FFFF;
+ const uint32 a = (from_byte >> 1) & 0x3FFFF;
+ const uint32 b = (to_byte >> 1) & 0x3FFFF;
+
+ *dma_word = w;
+
+ if((w ^ a) & 0x20000)
+  return false;
+
+ const uint32 dw = (w - a) & 0x1FFFF;	// DMA's distance past the transfer start
+ const uint32 db = (b - a) & 0x1FFFF;	// strip end's distance past the transfer start
+
+ return dw > 0 && dw < db;
+}
+
+uint32 KING_RasterCounter(void)
+{
+ return fx_vce.raster_counter;
+}
+
+// K-BUS arbitration (pcfx.kbus_arbitration) and the displayable plane table
+// (pcfx.king_plane_table).  Sources: Hudson C6272_2 3.2.2 (during active display KRAM
+// requests are served BG > HuC6271 > SCSI > CPU; in blanking Refresh > ADPCM > HuC6271 >
+// SCSI > CPU), C6272_3 access-format figures ("empty boxes are unused K-BUS cycles"),
+// C6272_3 Reference a) II (the 25 displayable combinations of non-rotation planes).
+static bool KBusArbitration = false;
+static bool PlaneTableStrict = false;
+static uint32 KBusWaitClocks = 34;
+static uint32 KRAMCostModel = 0;
+
+void KING_SetKBusArbitration(bool on, uint32 wait_clocks)
+{
+ KBusArbitration = on;
+ KBusWaitClocks = wait_clocks;
+}
+
+void KING_SetKRAMCostModel(uint32 model)
+{
+ KRAMCostModel = model;
+}
+
+void KING_SetPlaneTableStrict(bool on)
+{
+ PlaneTableStrict = on;
+}
+
+static INLINE bool KBus_InBlanking(void)
+{
+ return fx_vce.in_hblank || fx_vce.raster_counter < 22 || fx_vce.raster_counter >= 262;
+}
+
+// True when the microprogram is running and every one of the eight K-BUS cycles of the
+// bank holding KRAM word address A (bank B: bit 17 set) is a BG fetch: no cycle is left
+// unused for SCSI or the CPU during active display.
+static INLINE bool KBus_BankTaken(uint32 A)
+{
+ if(!(king->MPROGControl & 0x1))
+  return false;
+ const unsigned base = (A & 0x20000) ? 0x8 : 0x0;
+ for(unsigned i = 0; i < 8; i++)
+  if(king->MPROGData[base + i] & 0x100)	// NOP: an unused cycle
+   return false;
+ return true;
+}
+
+// The K-BUS cycles in use in the bank holding KRAM word address A (0 to 8): microprogram
+// slots of that bank that are not NOP and whose plane is not hidden by priority.
+// Measured on a real PC-FX (2026-11-27): planes hidden by priority leave the CPU's KRAM write time at its
+// free-bank value, so they take no cycles.
+static INLINE unsigned KBus_BankCycles(uint32 A)
+{
+ if(!(king->MPROGControl & 0x1))
+  return 0;
+ const unsigned base = (A & 0x20000) ? 0x8 : 0x0;
+ unsigned n = 0;
+ for(unsigned i = 0; i < 8; i++)
+ {
+  const unsigned mpd = king->MPROGData[base + i];
+  if(!(mpd & 0x100) && ((king->priority >> (((mpd >> 6) & 0x3) * 3)) & 0x7))
+   n++;
+ }
+ return n;
+}
+
+// pcfx.kram_cost_model 1: CPU clocks for a KRAM data-port access by the cycles in use in
+// the bank accessed, relative to the stock charge.
+// Both tables are based on real PC-FX hardware measurements.
+// Writes (2026-11-27), nanoseconds an access: 379 (0 cycles), 463 (2), 583-588 (4), 797 (6),
+// 1259-1288 (8); odd counts interpolated.  A write overlaps the instructions after it, which is
+// not modelled: back-to-back writes cost more on the console than this table gives.
+// Reads (2026-11-30), back-to-back IN.H: 15.94-16.41 clocks with 0 to 3 cycles in use,
+// 25.31-25.55 with 4 to 7, 82.50 with 8; the cost rises in two steps, not at every cycle.
+static const int8 KRAMWriteByCycles[9] = { -1, 0, 1, 2, 4, 6, 8, 13, 18 };
+static const uint8 KRAMReadByCycles[9] = { 9, 9, 9, 9, 18, 18, 18, 18, 75 };
+
+// The HuC6271's film fetches come from KRAM over the K-BUS.  True when a RAINBOW transfer
+// is enabled, it reads the bank a SCSI DMA is writing, and every cycle of that bank is
+// taken by displayed BG fetches: three requesters on one bank with no cycle free.
+// On a real PC-FX, with 4 and 6 cycles of the film's bank in use the film runs at its full
+// rate; with 8 the DMA reads into that bank fail.  A DMA alone into a bank with 8 cycles in
+// use is not slowed.  Queen of
+// Queens plays its video with 8 rotation fetches in bank A: its RAINBOW transfer and its
+// DMA use opposite banks at any moment.  Mechanism inferred from C6272_2 3.2.2 (BG,
+// HuC6271, SCSI, CPU in that order).  UNPROVEN ON HARDWARE as a mechanism; the outcomes
+// are the console's.
+static INLINE bool KBus_FilmStarved(void)
+{
+ return (king->RAINBOWTransferControl & 1) && !((king->RAINBOWKRAMA ^ king->DMATransferAddr) & 0x20000) &&
+        KBus_BankCycles(king->DMATransferAddr) == 8;
+}
+
+// True when the BG colour modes (register 0x10) are one of the combinations the manual
+// lists for planes without rotation.  With a rotation fetch in the microprogram the other
+// table (Reference a) I) applies; it is not checked here.
+static bool PlaneCombinationListed(void)
+{
+ unsigned n[6] = { 0, 0, 0, 0, 0, 0 };	// by mode: 1 = 4 colours, 2 = 16, 3 = 256, 4 = 64K, 5 = 16M
+ unsigned planes = 0;
+
+ for(unsigned i = 0; i < 16; i++)
+  if(!(king->MPROGData[i] & 0x100) && (king->MPROGData[i] & 0x20))
+   return true;
+
+ for(unsigned bg = 0; bg < 4; bg++)
+ {
+  const unsigned m = (king->bgmode >> (bg * 4)) & 0x7;
+  if(m >= 1 && m <= 5)
+  {
+   n[m]++;
+   planes++;
+  }
+ }
+ if(n[5] || n[4])		// rows 1 and 2: a 16M or 64K plane is displayed alone
+  return planes == 1;
+ if(n[3] > 2)
+  return false;
+ if(n[3] == 2)			// row 3
+  return planes == 2;
+ if(n[3] == 1)			// rows 4 to 11
+ {
+  if(n[2] > 2) return false;
+  if(n[2] == 2) return n[1] == 0;
+  if(n[2] == 1) return n[1] <= 2;
+  return n[1] <= 3;
+ }
+ return true;			// rows 12 to 25: any four or fewer 16- and 4-colour planes
+}
+
+static void DoRealDMA(uint8 db, bool store = true)
 {
  if(!king->DMATransferFlipFlop)
   king->DMALatch = db;
  else
  {
-  king->DMAPagePtr[king->DMATransferAddr & 0x3FFFF] = king->DMALatch | (db << 8);
+  if(store)
+  {
+   king->DMAPagePtr[king->DMATransferAddr & 0x3FFFF] = king->DMALatch | (db << 8);
+   HWDMAStamp[king->PageSetting & 1][king->DMATransferAddr & 0x3FFFF] = HWDMAArm;
+  }
   king->DMATransferAddr = ((king->DMATransferAddr + 1) & 0x1FFFF) | (king->DMATransferAddr & 0x20000);
   king->DMATransferSize = (king->DMATransferSize - 2) & 0x3FFFF;
   if(!king->DMATransferSize)
@@ -782,11 +928,31 @@ static void DoRealDMA(uint8 db)
  king->DMATransferFlipFlop ^= 1;
 }
 
+static bool FieldFlagBlanking = false;
+static bool InterlaceOdd262 = false;
+static bool KINGResetIRQ = false;
+
+void KING_SetResetIRQ(bool on)
+{
+ KINGResetIRQ = on;
+}
+
+void KING_SetInterlaceOdd262(bool on)
+{
+ InterlaceOdd262 = on;
+}
+
+void KING_SetFieldFlagBlanking(bool on)
+{
+ FieldFlagBlanking = on;
+}
+
 uint16 FXVCE_Read16(uint32 A)
 {
   // bit  4-0: Register number
   // bit 13-5: Raster counter
-  // bit 14: In interlace mode and when on odd fields set bit.
+  // bit 14: In interlace mode and when on odd fields set bit (clear in vertical blanking with pcfx.field_flag_blanking).
+  //	A real PC-FX holds the field's value on every raster, blanking included.
   // bit 15: "0" during blanking(h or v), "1" during active screen area
   //	Raster counter increments a few cycles after the start of hblank.
 
@@ -795,7 +961,10 @@ uint16 FXVCE_Read16(uint32 A)
 	uint16 fullret = 0;
 
 	fullret |= fx_vce.AR;
-	fullret |= fx_vce.odd_field ? 0x4000 : 0x0000;
+	// pcfx.field_flag_blanking (default off): clears the field flag in vertical blanking.  On a real PC-FX the
+	// vertical blanking interrupt falls in the even field for both fields, and the flag itself holds on every raster.
+	if(fx_vce.odd_field && !(FieldFlagBlanking && (fx_vce.raster_counter < 22 || fx_vce.raster_counter >= 262)))
+	 fullret |= 0x4000;
         fullret |= fx_vce.raster_counter << 5;
 
 	if(fx_vce.in_hblank || fx_vce.raster_counter < 22 || fx_vce.raster_counter == 262) 
@@ -978,7 +1147,6 @@ void KING_EndFrame(v810_timestamp_t timestamp)
  scsicd_ne = SCSICD_Run(timestamp);
 }
 
-void KING_NTSC_NextField(void) { PCFX_NTSC_BurstPhase = (PCFX_NTSC_BurstPhase + 1) % 3; }
 
 void KING_ResetTS(v810_timestamp_t ts_base)
 {
@@ -1080,10 +1248,21 @@ v810_timestamp_t MDFN_FASTCALL KING_Update(const v810_timestamp_t timestamp)
        //SCSICD_SetACK(true);
        //PCFX_SetEvent(PCFX_EVENT_SCSI, SCSICD_Run(timestamp));
 
-       if(king->DMAStatus & 0x1)
+       if((king->DMAStatus & 0x1) && KBusArbitration && !KRAMCostModel && KBus_BankTaken(king->DMATransferAddr) && !KBus_InBlanking())
        {
+        // pcfx.kram_cost_model 0, the earlier model: with no unused cycle in the destination
+        // bank the byte is not acknowledged and waits for blanking.  Not borne out by the
+        // console.
         king->DRQ = false;
-        DoRealDMA(king->data_cache);
+       }
+       else if(king->DMAStatus & 0x1)
+       {
+        // pcfx.kram_cost_model 1 with pcfx.kbus_arbitration: while the film is starved of
+        // K-BUS cycles (KBus_FilmStarved) the transfer runs and its words do not reach
+        // KRAM.  On the console the transfer does not time out and its data does not
+        // arrive.  That the words are lost, and not late, is UNPROVEN ON HARDWARE.
+        king->DRQ = false;
+        DoRealDMA(king->data_cache, !(KBusArbitration && KRAMCostModel && KBus_FilmStarved()));
         SCSICD_SetACK(true);
         scsicd_ne = SCSICD_Run(running_timestamp);
        }
@@ -1429,14 +1608,53 @@ static INLINE void SCSI_Reg3_Write(const v810_timestamp_t timestamp, uint8 V, bo
 // Set from pcfx.kram_write_clocks (pcfx.cpp); 0 = stock timing.
 static uint32 KRAMWriteExtraClocks = 0;
 
+// Extra CPU clocks for every other access to a KING port (0x600-0x6FF): register select,
+// register data other than a KRAM data write, and the status port.  Set from
+// pcfx.king_io_clocks.  0, the default, is stock timing and the closest value to a real PC-FX, where
+// these ports cost the same as every other video chip port (2026-11-30).
+static uint32 KINGIOExtraClocks = 0;
+
+void KING_SetIOExtraClocks(uint32 clocks)
+{
+ KINGIOExtraClocks = clocks;
+}
+
+uint32 KING_IOExtraClocks(void)
+{
+ return KINGIOExtraClocks;
+}
+
+// Extra clocks for a read of KING port A: a KRAM data read under pcfx.kram_cost_model 1 is
+// charged by the cycles in use in its bank, any other read pcfx.king_io_clocks.
+uint32 KING_ReadExtraClocks(uint32 A)
+{
+ if(KRAMCostModel && (A & 0x704) == 0x604 && king->AR == 0x0E)
+  return KRAMReadByCycles[KBus_BankCycles(king->KRAMRA)];
+ return KINGIOExtraClocks;
+}
+
 void KING_SetKRAMWriteExtraClocks(uint32 clocks)
 {
  KRAMWriteExtraClocks = clocks;
 }
 
-uint32 KING_KRAMWriteExtraClocks(uint32 A)
+int32 KING_KRAMWriteExtraClocks(uint32 A)
 {
- return (KRAMWriteExtraClocks && (A & 0x704) == 0x604 && king->AR == 0x0E) ? KRAMWriteExtraClocks : 0;
+ int32 ret = 0;
+
+ if((A & 0x704) == 0x604 && king->AR == 0x0E)
+ {
+  if(KRAMCostModel)
+   return KRAMWriteByCycles[KBus_BankCycles(king->KRAMWA)];	// -1 with the bank free: one clock under the stock charge
+  ret = KRAMWriteExtraClocks;
+  // CPU access ranks last on the K-BUS: with every cycle of the bank taken by BG fetches
+  // it is served in blanking.  The wait is a fixed charge (pcfx.kbus_wait_clocks).
+  if(KBusArbitration && KBus_BankTaken(king->KRAMWA) && !KBus_InBlanking())
+   ret += KBusWaitClocks;
+ }
+ else
+  ret = KINGIOExtraClocks;
+ return ret;
 }
 
 void KING_Write16(const v810_timestamp_t timestamp, uint32 A, uint16 V)
@@ -1492,9 +1710,14 @@ void KING_Write16(const v810_timestamp_t timestamp, uint32 A, uint16 V)
 			      SCSI_Reg3_Write(timestamp, 0, true);
 			      king->data_cache = 0x00;
 
-			      //king->CDInterrupt = true;
-			      //RedoKINGIRQCheck();
-			      //puts("KING RST IRQ");
+			      // QoQ private build: a bus reset sets the SCSI block interrupt, KING status bit 14, until REG.07
+			      // is read (Hudson C6272_1; on a real PC-FX the bit is set when a program starts after the BIOS's
+			      // bus reset).  pcfx.king_rst_irq.
+			      if(KINGResetIRQ)
+			      {
+			       king->CDInterrupt = true;
+			       RedoKINGIRQCheck();
+			      }
 			     }
 
 			     king->Reg01 = V & 0x80; // Only this bit remains...how lonely.
@@ -1507,6 +1730,8 @@ void KING_Write16(const v810_timestamp_t timestamp, uint32 A, uint16 V)
 			     SCSICD_SetSEL(V & 4);
 			     SCSICD_SetACK(V & 0x10);
 			    }
+                            if((bool)(V & 0x80) != SCSICD_GetRST())
+                             scsicd_ne = SCSICD_Run(timestamp);	// QoQ private build: drive clock at the RST edge (unit attention)
                             SCSICD_SetRST(V & 0x80);
 			    scsicd_ne = 1;
 			   }
@@ -1585,6 +1810,7 @@ void KING_Write16(const v810_timestamp_t timestamp, uint32 A, uint16 V)
 			   RedoKINGIRQCheck();
 
 			   king->DMATransferFlipFlop = 0;
+			   HWDMAArm++;
 
 			   KINGDBG("SCSI DMA: %04x, dest=%06x, page=%d, size=%06x(16-bit words)\n", V, king->DMATransferAddr, king->PageSetting & 1, king->DMATransferSize >> 1);
 
@@ -1859,136 +2085,6 @@ void KING_Init(void)
  PCFX_ChromaGain = MDFN_GetSettingF("pcfx.chroma_gain");
  PCFX_RebuildGammaLUT(MDFN_GetSettingF("pcfx.gamma"));
 
- // ---- NTSC filter setup ----
- {
-  const std::string mode = MDFN_GetSettingS("pcfx.ntsc");
-
-  if(PCFX_NTSC) { free(PCFX_NTSC); PCFX_NTSC = NULL; }
-
-  if(mode != "off")
-  {
-   PCFX_NTSC_EdgeLo = MDFN_GetSettingUI("pcfx.ntsc.edge_lo");
-   PCFX_NTSC_EdgeHi = MDFN_GetSettingUI("pcfx.ntsc.edge_hi");
-   if(PCFX_NTSC_EdgeHi <= PCFX_NTSC_EdgeLo) PCFX_NTSC_EdgeHi = PCFX_NTSC_EdgeLo + 1;
-
-   snes_ntsc_setup_t setup;
-
-   if(mode == "composite")       setup = snes_ntsc_composite;
-   else if(mode == "svideo")     setup = snes_ntsc_svideo;
-   else if(mode == "rgb")        setup = snes_ntsc_rgb;
-   else                          setup = snes_ntsc_monochrome;
-
-   // Exposed so the look can be dialled in against real hardware without a
-   // rebuild. sharpness and resolution are the two that actually soften hard
-   // luma edges; the presets alone leave those nearly as steep as unfiltered.
-   // These are OFFSETS from the chosen preset, not absolute values. Each
-   // preset carries its own tuning - S-Video for instance sets sharpness and
-   // resolution to 0.2 and turns artifacts and fringing OFF at -1 - so
-   // assigning here would clobber that and make S-Video look like composite.
-   // 0.0 therefore means "use the preset as the author intended". The
-   // defaults (sharpness -0.20, resolution -0.25) keep Manami Toyota's hair
-   // free of stair steps on the Wrestler Select screen while text stays crisp.
-   setup.sharpness  += MDFN_GetSettingF("pcfx.ntsc.sharpness");
-   setup.resolution += MDFN_GetSettingF("pcfx.ntsc.resolution");
-   setup.bleed      += MDFN_GetSettingF("pcfx.ntsc.bleed");
-   setup.fringing   += MDFN_GetSettingF("pcfx.ntsc.fringing");
-   setup.brightness += MDFN_GetSettingF("pcfx.ntsc.brightness");
-   setup.contrast   += MDFN_GetSettingF("pcfx.ntsc.contrast");
-
-   PCFX_NTSC = (snes_ntsc_t*)malloc(sizeof(snes_ntsc_t));
-   if(PCFX_NTSC)
-   {
-    snes_ntsc_init(PCFX_NTSC, &setup);
-
-    // Calibrate the filter's low-frequency response. A flat field goes in,
-    // one channel at a time is raised, and the resulting movement of all
-    // three output channels is recorded. That 3x3 matrix is what the
-    // residual correction has to be pushed through.
-    {
-     const int base = 96, delta = 32;
-     int flat[4][3];
-
-     for(int probe = 0; probe < 4; probe++)
-     {
-      uint16 tin[PCFX_NTSC_IN_W];
-      uint32 tout[PCFX_NTSC_OUT_W];
-      int v[3] = { base, base, base };
-      if(probe) v[probe - 1] += delta;
-
-      const uint32 qr = (uint32)v[0] & 0xF8, qg = (uint32)v[1] & 0xFC, qb = (uint32)v[2] & 0xF8;
-      const uint16 pix = (uint16)((qr << 8) | (qg << 3) | (qb >> 3));
-      for(int x = 0; x < PCFX_NTSC_IN_W; x++) tin[x] = pix;
-
-      snes_ntsc_blit(PCFX_NTSC, tin, PCFX_NTSC_IN_W, 0, PCFX_NTSC_IN_W, 1,
-                     tout, PCFX_NTSC_OUT_W * sizeof(uint32));
-
-      for(int c = 0; c < 3; c++)
-      {
-       int acc = 0;
-       for(int x = 64; x < PCFX_NTSC_OUT_W - 64; x++)
-        acc += (int)((tout[x] >> (16 - c * 8)) & 0xFF);
-       flat[probe][c] = (acc * 256) / (PCFX_NTSC_OUT_W - 128);
-      }
-     }
-
-     for(int in_c = 0; in_c < 3; in_c++)
-     {
-      for(int out_c = 0; out_c < 3; out_c++)
-      {
-       int m = (flat[in_c + 1][out_c] - flat[0][out_c]) / delta;
-       if(m < -512) m = -512; else if(m > 1024) m = 1024;
-       PCFX_NTSC_Resp[out_c][in_c] = m;
-      }
-     }
-
-     // Constant term: what the filter outputs for a flat field at `base`,
-     // minus what the response matrix alone predicts for it.
-     for(int c = 0; c < 3; c++)
-     {
-      int pred = 0;
-      for(int k = 0; k < 3; k++) pred += PCFX_NTSC_Resp[c][k] * base;
-      PCFX_NTSC_Off[c] = flat[0][c] - pred;
-     }
-
-     // Impulse response: raise one input pixel on a flat field and record how
-     // the change lands across the output.
-     {
-      for(int phase = 0; phase < 3; phase++)
-      {
-       uint16 tin[PCFX_NTSC_IN_W];
-       uint32 ta[PCFX_NTSC_OUT_W], tb[PCFX_NTSC_OUT_W];
-       const uint32 qb_ = (uint32)base & 0xF8;
-       const uint16 flatpix = (uint16)((qb_ << 8) | (((uint32)base & 0xFC) << 3) | (qb_ >> 3));
-       const int ip = (PCFX_NTSC_IN_W / 2) + phase;
-
-       for(int x = 0; x < PCFX_NTSC_IN_W; x++) tin[x] = flatpix;
-       snes_ntsc_blit(PCFX_NTSC, tin, PCFX_NTSC_IN_W, 0, PCFX_NTSC_IN_W, 1,
-                      ta, PCFX_NTSC_OUT_W * sizeof(uint32));
-
-       const uint32 qh = ((uint32)(base + 64) > 255 ? 255u : (uint32)(base + 64)) & 0xF8;
-       tin[ip] = (uint16)((qh << 8) | ((((uint32)base + 64) & 0xFC) << 3) | (qh >> 3));
-       snes_ntsc_blit(PCFX_NTSC, tin, PCFX_NTSC_IN_W, 0, PCFX_NTSC_IN_W, 1,
-                      tb, PCFX_NTSC_OUT_W * sizeof(uint32));
-
-       const int oc = (int)((long)ip * (PCFX_NTSC_OUT_W - 1) / (PCFX_NTSC_IN_W - 1));
-       int sum = 0, w[PCFX_NTSC_IR_TAPS];
-       for(int t = 0; t < PCFX_NTSC_IR_TAPS; t++)
-       {
-        const int ox = oc - PCFX_NTSC_IR_MID + t;
-        int dv = 0;
-        if(ox >= 0 && ox < PCFX_NTSC_OUT_W)
-         dv = (int)((tb[ox] >> 8) & 0xFF) - (int)((ta[ox] >> 8) & 0xFF);
-        if(dv < 0) dv = 0;
-        w[t] = dv; sum += dv;
-       }
-       for(int t = 0; t < PCFX_NTSC_IR_TAPS; t++)
-        PCFX_NTSC_IR[phase][t] = sum ? (w[t] * 256) / sum : (t == PCFX_NTSC_IR_MID ? 256 : 0);
-      }
-     }
-    }
-   }
-  }
- }
  try
  {
   king = new king_t();
@@ -2074,8 +2170,6 @@ void KING_Init(void)
 
 void KING_Close(void)
 {
- if(PCFX_NTSC) { free(PCFX_NTSC); PCFX_NTSC = NULL; }
-
  Cleanup();
 }
 
@@ -2201,6 +2295,46 @@ static INLINE int32 max(int32 a, int32 b)
   return(a);
 
  return(b);
+}
+
+// Hardware check (hwcheck.h, HWC_ROTATION_SLOTS): true when BG0 is rotated, shown (priority not 0),
+// and the microprogram gives it fewer than all eight fetch slots of the KRAM bank holding its CG.
+// Reported once a frame.
+// On a real PC-FX (2026-12-08) a rotated 256-colour BG0 with all eight slots of its bank showed
+// whole and steady; where it shared the bank's slots with other planes, the console drew nothing
+// of it.  Mednafen drew it in every case.  Hudson C6272 (via the Wolfenstein 3D
+// port's notes, 2026-11-18): a rotated plane needs one KRAM fetch per dot, all eight slots.
+static bool RotationSlotsShort(void)
+{
+ static uint32 reported_frame = ~0U;
+
+ if(!(king->priority & 0x1000) || !(king->priority & 0x7) || !(king->bgmode & 0x7))
+  return false;
+
+ const unsigned base = ((king->BGCGAddr[0] * 1024) & 0x20000) ? 0x8 : 0x0;
+ unsigned slots = 0;
+
+ for(unsigned i = 0; i < 8; i++)
+ {
+  const unsigned mpd = king->MPROGData[base + i];
+
+  if(!(mpd & 0x100) && ((mpd >> 6) & 0x3) == 0 && (mpd & 0x20))
+   slots++;
+ }
+
+ if(slots >= 8)
+  return false;
+
+ if(reported_frame != HWCheck_Frame)
+ {
+  reported_frame = HWCheck_Frame;
+  HWCheck_Report(HWC_ROTATION_SLOTS, "rotated background BG0 has %u of the 8 fetch slots of its video memory bank %c [CG at word 0x%05x, line %u, microprogram %03x %03x %03x %03x %03x %03x %03x %03x]",
+	slots, base ? 'B' : 'A', (unsigned)(king->BGCGAddr[0] * 1024), (unsigned)fx_vce.raster_counter,
+	king->MPROGData[base + 0], king->MPROGData[base + 1], king->MPROGData[base + 2], king->MPROGData[base + 3],
+	king->MPROGData[base + 4], king->MPROGData[base + 5], king->MPROGData[base + 6], king->MPROGData[base + 7]);
+ }
+
+ return true;
 }
 
 static void DrawBG(uint32 *target, int n, bool sub)
@@ -2628,7 +2762,7 @@ static void DrawBG(uint32 *target, int n, bool sub)
 static int16 UVLUT[65536][3];
 static uint8 RGBDeflower[1152]; // 0 is at 384
 
-static void RebuildUVLUT(const MDFN_PixelFormat &format)
+static void RebuildUVLUT(void)
 {
  for(int ur = 0; ur < 256; ur++)
  {
@@ -2655,9 +2789,8 @@ static void RebuildUVLUT(const MDFN_PixelFormat &format)
    // CHROMA_GAIN trims residual blue out of saturated reds, which is what
    // turns bright red into crimson. 1.0 is plain BT.601; 255/224 = 1.1384
    // would be the full limited-range-to-full-range chroma correction.
-   // Default 0.96 with pcfx.gamma 0.97, set by side-by-side viewing in
-   // November 2026: red stays clearly stronger than stock Mednafen, without
-   // the heavier look of the earlier 1.08 / 0.85 defaults.
+   // Default 0.93 with pcfx.gamma 0.96, fitted in December 2026 to the
+   // hardware capture (README section 2).
    //
    // Also rounds instead of truncating toward zero (the old FIXME).
    const double CHROMA_GAIN = PCFX_ChromaGain;
@@ -2820,7 +2953,7 @@ static void DrawActive(void)
     // If we ever change the emulation time range from the current 0 through 262/263, we will need to readjust this
     // statement to prevent the previous frame's skip value to mess up the current frame's graphics data, since
     // RAINBOW data is delayed by 16 scanlines from when it's decoded(16 + 15 maximum delay).
-    RAINBOW_DecodeBlock(FirstDecode, skip && fx_vce.raster_counter < 246);
+    RAINBOW_DecodeBlock(FirstDecode, skip && fx_vce.raster_counter < 246, !king->RAINBOWBlockCount);
    }
   }
 
@@ -2903,8 +3036,27 @@ static void DrawActive(void)
    MDFN_FastArraySet(bg_linebuffer + 8, 0, 256);
 
     // Only bother to draw the BGs if the microprogram is enabled.
-   if(king->MPROGControl & 0x1)
    {
+    // PCFX_PLANE_LOG=1: each change of the BG colour modes while planes are drawn, with
+    // whether the combination is in the manual's table (a check for pcfx.king_plane_table).
+    static int plane_log = -1;
+    static uint32 plane_log_last = 0xFFFFFFFF;
+    if(plane_log < 0)
+     plane_log = getenv("PCFX_PLANE_LOG") ? 1 : 0;
+    const uint32 plane_log_key = king->bgmode | (((uint32)king->priority << 16) ^ (king->PageSetting << 4) ^ ((uint32)king->RAINBOWTransferControl << 30));
+    if(plane_log && (king->MPROGControl & 0x1) && plane_log_last != plane_log_key)
+    {
+     plane_log_last = plane_log_key;
+     fprintf(stderr, "KING planes: bgmode %04x priority %04x %s; microprogram", king->bgmode, (unsigned)king->priority, PlaneCombinationListed() ? "listed" : "NOT LISTED");
+     for(unsigned mi = 0; mi < 16; mi++)
+      fprintf(stderr, " %03x", king->MPROGData[mi]);
+     fprintf(stderr, "; RAINBOW control %x KRAM %05x, pages %04x, cycles in use A %u B %u\n", king->RAINBOWTransferControl, (unsigned)king->RAINBOWKRAMA, (unsigned)king->PageSetting, KBus_BankCycles(0), KBus_BankCycles(0x20000));
+    }
+   }
+   if((king->MPROGControl & 0x1) && !(PlaneTableStrict && !PlaneCombinationListed()))
+   {
+    const bool rotation_short = HWCheck_On() && RotationSlotsShort();
+
     for(int prio = 1; prio <= 7; prio++)
     {
      for(int x = 0; x < 4; x++)
@@ -2912,6 +3064,9 @@ static void DrawActive(void)
       int thisprio = (king->priority >> (x * 3)) & 0x7;
 
       if(BGLayerDisable & (1 << x)) continue;
+
+      if(x == 0 && rotation_short && HWCheck_Strict())
+       continue;
 
       if(thisprio == prio)
       {
@@ -3207,127 +3362,6 @@ static void MixLayers(void)
     DisplayRect->w = fx_vce.dot_clock ? HighDotClockWidth : 256;
     DisplayRect->x = 0;
 
-    // NTSC signal simulation. Only the 256-wide mode is filtered; the high
-    // dot-clock modes are passed through untouched.
-    if(PCFX_NTSC && !fx_vce.dot_clock)
-    {
-     uint16 nin[PCFX_NTSC_IN_W];
-     uint32 nout[PCFX_NTSC_OUT_W];
-
-     // The filter's colour table has been widened to the full RGB565 space
-     // (see ntsc/snes_ntsc.h), so the lookup discards nothing. The only
-     // quantiser left is this RGB888 -> RGB565 conversion: 32 levels of red
-     // and blue, 64 of green.
-     //
-     // Rather than dither that error away - which only trades bands for
-     // grain, and the grain is coarse because 256 input pixels become 602 -
-     // the error is measured here and added back after filtering. The
-     // filter passes low frequencies at unit gain, so re-injecting the
-     // residual cancels the quantiser almost exactly. Nothing random is
-     // introduced, so there is no grain at all.
-     int16 resid[PCFX_NTSC_IN_W][3];
-     uint32 nsrc[PCFX_NTSC_IN_W];
-
-     for(int x = 0; x < PCFX_NTSC_IN_W; x++)
-     {
-      const uint32 p = target[x];
-      nsrc[x] = p;
-      uint32 pr = (p >> 16) & 0xFF, pg = (p >> 8) & 0xFF, pb = p & 0xFF;
-
-      // Round to nearest representable level.
-      uint32 qr = (pr + 4 > 255) ? 255 : pr + 4;
-      uint32 qg = (pg + 2 > 255) ? 255 : pg + 2;
-      uint32 qb = (pb + 4 > 255) ? 255 : pb + 4;
-      qr &= 0xF8; qg &= 0xFC; qb &= 0xF8;
-      nin[x] = (qr << 8) | (qg << 3) | (qb >> 3);
-
-      // What that level actually represents, expanded back to 8 bits.
-      const int dr = (int)(qr | (qr >> 5));
-      const int dg = (int)(qg | (qg >> 6));
-      const int db = (int)(qb | (qb >> 5));
-
-      resid[x][0] = (int16)((int)pr - dr);
-      resid[x][1] = (int16)((int)pg - dg);
-      resid[x][2] = (int16)((int)pb - db);
-     }
-
-     snes_ntsc_blit(PCFX_NTSC, nin, PCFX_NTSC_IN_W, PCFX_NTSC_BurstPhase,
-                    PCFX_NTSC_IN_W, 1, nout, PCFX_NTSC_OUT_W * sizeof(uint32));
-
-     // Add the residual back, resampled to the filter's output width.
-     for(int ox = 0; ox < PCFX_NTSC_OUT_W; ox++)
-     {
-      const uint32 fp = (uint32)ox * (PCFX_NTSC_IN_W - 1) * 256 / (PCFX_NTSC_OUT_W - 1);
-      const uint32 i0 = fp >> 8, fr = fp & 0xFF;
-      const uint32 i1 = (i0 + 1 < (uint32)PCFX_NTSC_IN_W) ? i0 + 1 : i0;
-      const uint32 q = nout[ox];
-      uint32 o = 0;
-      // Edge-gated blend. The filter's job is edge reconstruction, but it
-      // applies that to every transition, including the small steps in the
-      // PC-FX's own gradients - which is what turns a smooth background into
-      // visible vertical stripes. Local contrast decides how much of the
-      // filtered line is used: a real edge gets it in full, a gradient step
-      // gets the plain resampled source instead.
-      int gate;
-      {
-       int lo = 255, hi = 0;
-       for(int k = -2; k <= 2; k++)
-       {
-        int si = (int)i0 + k;
-        if(si < 0) si = 0; else if(si >= PCFX_NTSC_IN_W) si = PCFX_NTSC_IN_W - 1;
-        const uint32 sp = nsrc[si];
-        const int l = (int)((((sp >> 16) & 0xFF) * 77 + ((sp >> 8) & 0xFF) * 150 + (sp & 0xFF) * 29) >> 8);
-        if(l < lo) lo = l;
-        if(l > hi) hi = l;
-       }
-       const int contrast = hi - lo;
-       const int GLO = PCFX_NTSC_EdgeLo, GHI = PCFX_NTSC_EdgeHi;
-       gate = (contrast <= GLO) ? 0 : (contrast >= GHI) ? 256 : ((contrast - GLO) * 256) / (GHI - GLO);
-      }
-
-      // Gather the residual through the measured impulse response rather than
-      // interpolating it, so it is spread exactly as the filter spreads the
-      // signal it was taken from.
-      int rsum[3] = { 0, 0, 0 };
-      {
-       const int* const ir = PCFX_NTSC_IR[i0 % 3];
-       for(int t = 0; t < PCFX_NTSC_IR_TAPS; t++)
-       {
-        const int w = ir[t];
-        if(!w) continue;
-        int si = (int)i0 - PCFX_NTSC_IR_MID + t;
-        if(si < 0) si = 0; else if(si >= PCFX_NTSC_IN_W) si = PCFX_NTSC_IN_W - 1;
-        for(int k = 0; k < 3; k++) rsum[k] += resid[si][k] * w;
-       }
-       for(int k = 0; k < 3; k++) rsum[k] >>= 8;
-      }
-      for(int c = 0; c < 3; c++)
-      {
-       int e = 0;
-       for(int k = 0; k < 3; k++) e += rsum[k] * PCFX_NTSC_Resp[c][k];
-       e >>= 8;
-       int v = (int)((q >> (16 - c * 8)) & 0xFF) + e;
-       // Plain resampled source, for the low-contrast case.
-       const int sh2 = 16 - c * 8;
-       // The unfiltered source, mapped onto the filter's own tone curve so
-       // both sides of the gate blend match in brightness.
-       int flat = PCFX_NTSC_Off[c];
-       for(int k = 0; k < 3; k++)
-       {
-        const int ksh = 16 - k * 8;
-        const int ka = (int)((nsrc[i0] >> ksh) & 0xFF), kb = (int)((nsrc[i1] >> ksh) & 0xFF);
-        flat += PCFX_NTSC_Resp[c][k] * (ka + (((kb - ka) * (int)fr) >> 8));
-       }
-       flat >>= 8;
-       if(flat < 0) flat = 0; else if(flat > 255) flat = 255;
-       v = flat + (((v - flat) * gate) >> 8);
-       if(v < 0) v = 0; else if(v > 255) v = 255;
-       o |= (uint32)v << sh2;
-      }
-      target[ox] = o;
-     }
-     DisplayRect->w = PCFX_NTSC_OUT_W;
-    }
 
 	// FIXME
     if(fx_vce.frame_interlaced)
@@ -3425,7 +3459,14 @@ static void MDFN_FASTCALL KING_RunGfx(int32 clocks)
 			break;
 
     case HPHASE_HBLANK_PART3:
-			fx_vce.raster_counter = (fx_vce.raster_counter + 1) % ((fx_vce.picture_mode & 0x1) ? 262 : 263); //lines_per_frame;
+			{
+			 // pcfx.interlace_odd_262: in interlace (picture mode 2) the odd field is 262 lines, the even 263, as on a
+			 // real PC-FX (2026-11-30).
+			 unsigned lines = (fx_vce.picture_mode & 0x1) ? 262 : 263;
+			 if(InterlaceOdd262 && (fx_vce.picture_mode & 0x3) == 0x2 && fx_vce.odd_field)
+			  lines = 262;
+			 fx_vce.raster_counter = (fx_vce.raster_counter + 1) % lines;
+			}
 			DebugHSyncFlag = true;
 
                         if(fx_vce.raster_counter == 0)
@@ -3500,7 +3541,16 @@ void KING_SetPixelFormat(const MDFN_PixelFormat &format)
  rs = format.Rshift;
  gs = format.Gshift;
  bs = format.Bshift;
- RebuildUVLUT(format);
+ RebuildUVLUT();
+}
+
+// pcfx.chroma_gain and pcfx.gamma changed while a game runs (the built-in
+// menu): rebuild the colour tables so the next frame uses the new values.
+void KING_ColourSettingChanged(const char* name)
+{
+ PCFX_ChromaGain = MDFN_GetSettingF("pcfx.chroma_gain");
+ PCFX_RebuildGammaLUT(MDFN_GetSettingF("pcfx.gamma"));
+ RebuildUVLUT();
 }
 
 void KING_SetLayerEnableMask(uint64 mask)
@@ -3681,6 +3731,9 @@ void KING_StateAction(StateMem *sm, const unsigned load, const bool data_only)
   RecalcKRAMPagePtrs();
 
   fx_vce.dot_clock_ratio = fx_vce.dot_clock ? 3 : 4;
+
+  for(unsigned chip = 0; chip < 2; chip++)
+   fx_vdc_chips[chip]->SetLineQuarterDots(fx_vce.dot_clock ? 1820 : 1365);
 
   if(fx_vce.clock_divider < 0)
    fx_vce.clock_divider = 0;

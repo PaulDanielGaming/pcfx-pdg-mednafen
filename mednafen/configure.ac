@@ -6,7 +6,7 @@ AC_CONFIG_MACRO_DIR([m4])
 #
 # Avoid trailing and leading zeroes in the decimal version components to avoid confusing not-so-learned people.
 #
-MEDNAFEN_VERSION="1.29.0.pceDev-1.3 (`git log -1 --format=format:%h`) built on `date` "
+MEDNAFEN_VERSION="1.29.0.pceDev-1.3 PDG (`git log -1 --format=format:%h`) built on `date` "
 MEDNAFEN_VERSION_NUMERIC=0x00102900
 #                        0xJJJnnnRR
 
@@ -757,7 +757,7 @@ if expr x"$host" : 'x.*-mingw*' > /dev/null; then
 	AC_DEFINE([WIN32], [1], [Define if we are compiling for Win32.])
 	AM_CONDITIONAL(WIN32, true)
 
-	LIBS="-mconsole -lws2_32 -ldxguid -lwinmm -ldinput $LIBS -lwinmm"
+	LIBS="-mwindows -lws2_32 -ldxguid -lwinmm -ldinput $LIBS -lwinmm"
 	CPPFLAGS="-D_LFS64_LARGEFILE=1 $CPPFLAGS"
 elif expr x"$host" : 'x.*djgpp' > /dev/null; then
        	AC_DEFINE([PSS_STYLE],[2], [Defines the filesystem path-separator type.])

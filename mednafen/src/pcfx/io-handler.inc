@@ -12,17 +12,19 @@ static uint8 MDFN_FASTCALL port_rbyte(v810_timestamp_t &timestamp, uint32 A)
  }
  else if(A >= 0x300 && A <= 0x3FF) // FXVCE
  {
-  timestamp += 4;
+  timestamp += 4 + VCEReadExtraClocks;
   return(FXVCE_Read16(A));
  }
  else if(A >= 0x400 && A <= 0x5FF) // 0x400-0x4FF: VDC-A ; 0x500-0x5FF: VDC-B
  {
+  if(A & 4)
+   VDCReadPaceCheck(timestamp, (A >> 8) & 0x1);
   timestamp += 4;
   return(fx_vdc_chips[(A >> 8) & 0x1]->Read16((A & 4) >> 2));
  }
  else if(A >= 0x600 && A <= 0x6FF)
  {
-  timestamp += 4;
+  timestamp += 4 + KING_ReadExtraClocks(A);
   return(KING_Read8(timestamp, A));
  }
  else if(A >= 0x700 && A <= 0x7FF)
@@ -83,17 +85,19 @@ static uint16 MDFN_FASTCALL port_rhword(v810_timestamp_t &timestamp, uint32 A)
  }
  else if(A >= 0x300 && A <= 0x3FF)
  {
-  timestamp += 4;
+  timestamp += 4 + VCEReadExtraClocks;
   return(FXVCE_Read16(A));
  }
  else if(A >= 0x400 && A <= 0x5FF) // 0x400-0x4FF: VDC-A ; 0x500-0x5FF: VDC-B
  {
+  if(A & 4)
+   VDCReadPaceCheck(timestamp, (A >> 8) & 0x1);
   timestamp += 4;
   return(fx_vdc_chips[(A >> 8) & 0x1]->Read16((A & 4) >> 2));
  }
  else if(A >= 0x600 && A <= 0x6FF)
  {
-  timestamp += 4;
+  timestamp += 4 + KING_ReadExtraClocks(A);
   return(KING_Read16(timestamp, A));
  }
  else if(A >= 0x700 && A <= 0x7FF)
@@ -164,6 +168,8 @@ static void MDFN_FASTCALL port_wbyte(v810_timestamp_t &timestamp, uint32 A, uint
 
    if(!(A & 4))
     Last_VDC_AR[(A >> 8) & 0x1] = V;
+   else
+    VDCMARRWriteCheck(timestamp, (A >> 8) & 0x1);
 
    fx_vdc_chips[(A >> 8) & 0x1]->Write16((A & 4) >> 2, V);
   }
@@ -232,10 +238,14 @@ static void MDFN_FASTCALL port_whword(v810_timestamp_t &timestamp, uint32 A, uin
   }
   else if(A >= 0x400 && A <= 0x5FF) // 0x400-0x4FF: VDC-A ; 0x500-0x5FF: VDC-B
   {
+   if(A & 4)
+    VDCWritePaceCheck(timestamp, (A >> 8) & 0x1);
    timestamp += 2 + ((A & 4) ? VDCDataWriteExtraClocks : 0);	// QoQ private build: VDC data-port write cost
 
    if(!(A & 4))
     Last_VDC_AR[(A >> 8) & 0x1] = V;
+   else
+    VDCMARRWriteCheck(timestamp, (A >> 8) & 0x1);
 
    fx_vdc_chips[(A >> 8) & 0x1]->Write16((A & 4) >> 2, V);
   }

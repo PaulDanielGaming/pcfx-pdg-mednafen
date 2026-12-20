@@ -50,6 +50,7 @@ MDFN_HIDE extern MDFNGI *CurGame;
 
 void RefreshThrottleFPS(double);
 void PumpWrap(void);
+void MainSaveSettings(void);
 void MainRequestExit(void);
 bool MainExitPending(void);
 

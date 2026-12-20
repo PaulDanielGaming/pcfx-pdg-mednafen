@@ -106,6 +106,26 @@ static std::string MakeProgIpolate(unsigned ipolate_axis)	// X & 1, Y & 2, sharp
 #include "shader_scale2x.inc"
 #include "shader_sabr.inc"
 
+
+#include <zlib.h>
+#include "shader_crt.inc"
+
+// Parameter tables of the CRT presets, for the built-in menu.  "which" indexes CRT_PresetNames.
+unsigned CRT_PresetParamCount(unsigned which)
+{
+ return (which < sizeof(CRT_Presets) / sizeof(CRT_Presets[0])) ? CRT_Presets[which].param_count : 0;
+}
+
+const char* CRT_PresetParamName(unsigned which, unsigned index)
+{
+ return CRT_Presets[which].params[index].name;
+}
+
+float CRT_PresetParamDefault(unsigned which, unsigned index)
+{
+ return CRT_Presets[which].params[index].value;
+}
+
 static std::string BuildGoat(const bool slen)
 {
  std::string ret;
@@ -227,6 +247,12 @@ void OpenGL_Blitter_Shader::Cleanup(void)
 {
         oblt->p_glUseProgramObjectARB(0);
 
+	if(CRT)
+	{
+	 delete CRT;
+	 CRT = NULL;
+	}
+
 	for(unsigned i = 0; i < CSP_COUNT; i++)
 	{
 	 if(CSP[i].p_valid)
@@ -254,6 +280,8 @@ OpenGL_Blitter_Shader::OpenGL_Blitter_Shader(OpenGL_Blitter *in_oblt, ShaderType
 	OurType = shader_type;
 
 	memset(&CSP, 0, sizeof(CSP));
+
+	CRT = NULL;
 
 	try
 	{
@@ -284,6 +312,16 @@ OpenGL_Blitter_Shader::OpenGL_Blitter_Shader(OpenGL_Blitter *in_oblt, ShaderType
 		}
 		break;
 
+	  case SHADER_CRT_GUEST_NTSC:
+	  case SHADER_CRT_GUEST:
+	  case SHADER_CRT_GUEST_HD:
+	  case SHADER_CRT_EASYMODE:
+	  case SHADER_CRT_BEANS:
+		if(strcmp(CRT_Presets[OurType - SHADER_CRT_GUEST_NTSC].name, CRT_PresetNames[OurType - SHADER_CRT_GUEST_NTSC]))
+		 throw MDFN_Error(0, _("CRT shader table order does not match the shader list."));
+		CRT = new CRT_Chain(oblt, &CRT_Presets[OurType - SHADER_CRT_GUEST_NTSC], params.crt_params);
+		break;
+
 	  default:
 		for(unsigned i = 0; i < 8; i++)
 		{
@@ -301,7 +339,7 @@ OpenGL_Blitter_Shader::OpenGL_Blitter_Shader(OpenGL_Blitter *in_oblt, ShaderType
 
 bool OpenGL_Blitter_Shader::ShaderNeedsBTIP(void)
 {
- if(OurType != SHADER_SCALE2X && OurType != SHADER_SABR)
+ if(OurType != SHADER_SCALE2X && OurType != SHADER_SABR && !ShaderIsCRT(OurType))
   return(true);
 
  return(false);
@@ -426,6 +464,9 @@ void OpenGL_Blitter_Shader::UpdateGoatMask(const unsigned rotated)
 
 void OpenGL_Blitter_Shader::ShaderBegin(const int gl_screen_w, const int gl_screen_h, const MDFN_Rect *rect, const MDFN_Rect *dest_rect, int tw, int th, int orig_tw, int orig_th, unsigned rotated)
 {
+	if(ShaderIsCRT(OurType))	// RunCRT() sets up each pass itself.
+	 return;
+
         oblt->p_glEnable(GL_FRAGMENT_PROGRAM_ARB);
 
 	//printf("%d:%d, %d:%d\n", tw, th, orig_tw, orig_th);
@@ -584,6 +625,11 @@ void OpenGL_Blitter_Shader::ShaderEnd(void)
 {
 	oblt->p_glUseProgramObjectARB(0);
 	oblt->p_glDisable(GL_FRAGMENT_PROGRAM_ARB);
+}
+
+void OpenGL_Blitter_Shader::RunCRT(GLuint src_tex, unsigned w, unsigned h, unsigned tw, unsigned th, const MDFN_Rect* dest_rect)
+{
+ CRT->Run(src_tex, w, h, tw, th, dest_rect);
 }
 
 OpenGL_Blitter_Shader::~OpenGL_Blitter_Shader()

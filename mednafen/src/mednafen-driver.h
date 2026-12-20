@@ -119,6 +119,11 @@ bool MDFNI_InitFinalize(const char *basedir) MDFN_COLD;
 //
 MDFNGI* MDFNI_LoadGame(const char* force_module, VirtualFS* vfs, const char* path, bool force_cd = false) MDFN_COLD;
 
+// Settings for the games loaded from now on, applied after the per-module and
+// per-game override files and cleared like them when the game closes; never
+// saved.  An empty list stops them.  (PC-FX PDG: the menu's additional options.)
+void MDFNI_SetLaunchOverrides(const std::vector<std::pair<std::string, std::string>>& overrides);
+
 // Advanced usage; normally don't call.
 class CDInterface;
 MDFNGI *MDFNI_LoadExternalCD(const char* force_module, const char* path_hint, CDInterface* cdif) MDFN_COLD;

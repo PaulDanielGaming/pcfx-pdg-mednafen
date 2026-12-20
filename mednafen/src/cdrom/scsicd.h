@@ -99,5 +99,9 @@ void SCSICD_StateAction(StateMem *sm, const unsigned load, const bool data_only,
 
 void SCSICD_SetDisc(bool tray_open, CDInterface* cdif, bool no_emu_side_effects = false);
 
+// Hook for each data read's delay before its first sector and its parts in milliseconds
+// (PC-FX timing model); nullptr for none.  Used by pcfx.hwcheck.
+void SCSICD_SetReadDelayHook(void (*hook)(uint32 sa, uint32 sc, double total_ms, double seek_ms, double reset_ms, double spin_ms));
+
 }
 #endif

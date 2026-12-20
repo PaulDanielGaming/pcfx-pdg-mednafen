@@ -40,6 +40,8 @@
 #include "fps.h"
 #include "help.h"
 #include "video-state.h"
+#include "menu.h"
+#include "imgui_gl.h"
 
 #ifdef WANT_FANCY_SCALERS
 #include "scalebit.h"
@@ -268,11 +270,22 @@ static const MDFNSetting_EnumList Shader_List[] =
     { "sabr",		SHADER_SABR,		"SABR v3.0", gettext_noop("GPU-intensive.") },
     { "ipsharper", 	SHADER_IPSHARPER,  	gettext_noop("Sharper bilinear interpolation.") },
     { "ipxnoty", 	SHADER_IPXNOTY,    	gettext_noop("Linear interpolation on X axis only.") },
-    { "ipynotx", 	SHADER_IPYNOTX,    	gettext_noop("Linear interpolation on Y axis only.") },
-    { "ipxnotysharper", SHADER_IPXNOTYSHARPER, 	gettext_noop("Sharper version of \"ipxnoty\".") },
-    { "ipynotxsharper", SHADER_IPYNOTXSHARPER, 	gettext_noop("Sharper version of \"ipynotx\".") },
+    // "ipynotx" (linear interpolation on the Y axis only) was removed in December 2026; a saved
+    // setting falls back to none.
+    { "ipynotx", 	SHADER_NONE },
+    { "ipxnotysharper", SHADER_IPXNOTYSHARPER, 	gettext_noop("Sharper linear interpolation on X axis only.") },
+    { "ipynotxsharper", SHADER_IPYNOTXSHARPER, 	gettext_noop("Sharper linear interpolation on Y axis only.") },
 
-    { "goat", 		SHADER_GOAT, 		gettext_noop("Simple approximation of a color TV CRT look."), gettext_noop("Intended for fullscreen modes with a vertical resolution of around 1000 to 1500 pixels.  Doesn't simulate halation and electron beam energy distribution nuances.") },
+    { "goat", 		SHADER_GOAT, 		gettext_noop("Goat"), gettext_noop("Mednafen's own shader: a simple approximation of a color TV CRT look.  Intended for fullscreen modes with a vertical resolution of around 1000 to 1500 pixels.  Doesn't simulate halation and electron beam energy distribution nuances.") },
+
+    // "ravu" was removed in December 2026; a saved setting falls back to none.
+    { "ravu",		SHADER_NONE },
+
+    { "crt_guest_ntsc",	SHADER_CRT_GUEST_NTSC,	gettext_noop("CRT Guest Advanced NTSC"), gettext_noop("Set up as S-Video.  CRT scanlines, mask and glow with NTSC luma/chroma filtering; composite artifacting and fringing are off, as on an S-Video connection.  19 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
+    { "crt_guest",	SHADER_CRT_GUEST,	gettext_noop("CRT Guest Advanced"), gettext_noop("CRT scanlines, mask and glow on an RGB signal.  12 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
+    { "crt_guest_hd",	SHADER_CRT_GUEST_HD,	gettext_noop("CRT Guest Advanced HD"), gettext_noop("The HD version of Guest Advanced, with its own vertical filter and blur.  12 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
+    { "crt_easymode",	SHADER_CRT_EASYMODE,	gettext_noop("CRT Easymode"), gettext_noop("Flat CRT look with scanlines and a light mask in a single pass; the lightest of the CRT shaders.  Needs OpenGL 3.0.  By EasyMode, GPL.") },
+    { "crt_beans",	SHADER_CRT_BEANS,	gettext_noop("CRT Beans RGB"), gettext_noop("Beam-profile CRT simulation with a visible mask; softer and darker than the others.  12 passes.  Needs OpenGL 3.0.  By Andrew Duffey, MIT licence.") },
 
     { NULL, 0 },
 };
@@ -349,6 +362,11 @@ void Video_MakeSettings(void)
     default_videoip = "0";
 
    sysname = (const char *)MDFNSystems[i]->shortname;
+
+   // PC-FX: bilinear smoothing on, so the picture with no shader shows no stair steps on
+   // diagonal edges (change log section 25).
+   if(!strcmp(sysname, "pcfx"))
+    default_videoip = "1";
   }
 
   default_scale = ceil(1152 / nominal_width);
@@ -374,7 +392,9 @@ void Video_MakeSettings(void)
   AddSystemSetting(sysname, "yscalefs", CSD_yscalefs, CSDE_xyscalefs, MDFNST_FLOAT, strdup(default_value), "0.01", "256", NULL, NULL, NULL, MDFNSF_FREE_DEFAULT);
 
   AddSystemSetting(sysname, "scanlines", CSD_scanlines, CSDE_scanlines, MDFNST_INT, "0", "-100", "100");
-  AddSystemSetting(sysname, "stretch", CSD_stretch, NULL, MDFNST_ENUM, "aspect_mult2", NULL, NULL, NULL, NULL, StretchMode_List);
+  // PC-FX: whole-number scaling, 4 screen rows per line at 1080p and 9 at 4K, so every scanline
+  // of a CRT preset is the same thickness (change log section 26).
+  AddSystemSetting(sysname, "stretch", CSD_stretch, NULL, MDFNST_ENUM, strcmp(sysname, "pcfx") ? "aspect_mult2" : "aspect_int", NULL, NULL, NULL, NULL, StretchMode_List);
   AddSystemSetting(sysname, "videoip", CSDvideo_settingsip, NULL, MDFNST_ENUM, default_videoip, NULL, NULL, NULL, NULL, VideoIP_List);
   AddSystemSetting(sysname, "special", CSD_special, CSDE_special, MDFNST_ENUM, "none", NULL, NULL, NULL, NULL, Special_List);
   AddSystemSetting(sysname, "shader", CSD_shader, CSDE_shader, MDFNST_ENUM, "none", NULL, NULL, NULL, NULL, Shader_List);
@@ -384,6 +404,13 @@ void Video_MakeSettings(void)
   AddSystemSetting(sysname, "shader.goat.tp", gettext_noop("Transparency of otherwise-opaque mask areas."), nullptr, MDFNST_FLOAT, "0.50", "0.00", "1.00");
   AddSystemSetting(sysname, "shader.goat.fprog", gettext_noop("Force interlaced video to be treated as progressive."), gettext_noop("When disabled, the default, the \"video.deinterlacer\" setting is effectively ignored with respect to what appears on the screen, unless it's set to \"blend\" or \"blend_rg\".  When enabled, it may be prudent to disable the scanlines effect controlled by the *.goat.slen setting, or else the scanline effect may look objectionable."), MDFNST_BOOL, "0");
   AddSystemSetting(sysname, "shader.goat.slen", gettext_noop("Enable scanlines effect."), nullptr, MDFNST_BOOL, "1");
+
+  for(const char* crt_name : CRT_PresetNames)
+  {
+   const std::string setting_name = std::string("shader.") + crt_name + ".params";
+
+   AddSystemSetting(sysname, setting_name.c_str(), gettext_noop("Parameter overrides for this CRT shader preset."), gettext_noop("\"name=value\" pairs separated by spaces or commas, using the preset's own parameter names; empty keeps the preset's values.  Unknown names are reported and ignored."), MDFNST_STRING, "");
+  }
  }
 
  MDFNI_MergeSettings(GlobalVideoSettings);
@@ -480,6 +507,37 @@ static INLINE void MarkNeedBBClear(void)
  NeedClear = 15;
 }
 
+// The on-screen message bar, sized to the window.
+static void MakeMessageSurface(void)
+{
+ if(SMSurface)
+ {
+  delete SMSurface;
+  SMSurface = nullptr;
+ }
+
+ int xmu = std::max<int>(1, screen_w / 402);
+ int ymu = std::max<int>(1, screen_h / 288);
+
+ SMRect.h = 18 + 2;
+ SMRect.x = 0;
+ SMRect.y = 0;
+ SMRect.w = screen_w;
+
+ SMDRect.w = SMRect.w * xmu;
+ SMDRect.h = SMRect.h * ymu;
+ SMDRect.x = (screen_w - SMDRect.w) / 2;
+ SMDRect.y = screen_h - SMDRect.h;
+
+ if(SMDRect.x < 0)
+ {
+  SMRect.w += SMDRect.x * 2 / xmu;
+  SMDRect.w = SMRect.w * xmu;
+  SMDRect.x = 0;
+ }
+ SMSurface = new MDFN_Surface(NULL, SMRect.w, SMRect.h, SMRect.w, osd_pf);
+}
+
 static void SyncCleanup(void)
 {
  if(SMSurface)
@@ -493,6 +551,8 @@ static void SyncCleanup(void)
   delete HelpSurface;
   HelpSurface = nullptr;
  }
+
+ Menu_MT_GLLost();
 
  if(ogl_blitter)
  {
@@ -523,6 +583,7 @@ void Video_Kill(void)
   SDL_ShowCursor(SDL_TRUE);
   SDL_SetWindowGrab(window, SDL_FALSE);
 
+  Menu_MT_Kill();
   SDL_DestroyWindow(window);
   window = nullptr;
  }
@@ -573,18 +634,194 @@ bool Video_ErrorPopup(bool warning, const char* title, const char* text)
  return ret;
 }
 
+//
+// Resizable window.  When the player resizes the window, the other side is
+// set to keep the picture's shape (the xscale:yscale ratio): during the drag on
+// Windows (WinSizingHook), once the new size arrives elsewhere (BlitScreen).  A
+// maximized window keeps its size, with the picture centred and black
+// borders.  Changing the window scale setting puts the window back to that
+// scale.
+//
+static bool win_user_sized = false;
+static int win_user_w = 0, win_user_h = 0;
+#ifndef WIN32
+static int win_snap_from_w = 0, win_snap_from_h = 0;
+#endif
+static double win_last_xscale = 0, win_last_yscale = 0;
+
+#ifdef WIN32
+//
+// Windows: keep the window at the picture's shape while the player drags its edge or corner.
+// Windows runs the drag in its own message loop and Mednafen draws nothing until the button
+// is released, so the shape is set in WM_SIZING, where Windows lets the drag rectangle be
+// changed before it is applied.  A side edge sets the height, the top or bottom edge sets the
+// width, and a corner sets the height from the width.
+//
+static double win_drag_aspect = 0;	// picture width / height, set each frame by BlitScreen
+
+static void SDLCALL WinSizingHook(void* userdata, void* hWnd, unsigned int message, Uint64 wParam, Sint64 lParam)
+{
+ if(message != WM_SIZING || win_drag_aspect <= 0 || !lParam)
+  return;
+
+ RECT* r = (RECT*)(uintptr_t)lParam;
+ RECT wr, cr;
+
+ if(!GetWindowRect((HWND)hWnd, &wr) || !GetClientRect((HWND)hWnd, &cr))
+  return;
+
+ const int bw = (wr.right - wr.left) - (cr.right - cr.left);	// frame width, both sides
+ const int bh = (wr.bottom - wr.top) - (cr.bottom - cr.top);	// title bar and frame height
+ const int cw = (r->right - r->left) - bw;
+ const int ch = (r->bottom - r->top) - bh;
+
+ if(cw <= 0 || ch <= 0)
+  return;
+
+ switch(wParam)
+ {
+  case WMSZ_TOP:
+  case WMSZ_BOTTOM:
+	r->right = r->left + (int)floor(0.5 + ch * win_drag_aspect) + bw;
+	break;
+
+  case WMSZ_LEFT:
+  case WMSZ_RIGHT:
+  case WMSZ_BOTTOMLEFT:
+  case WMSZ_BOTTOMRIGHT:
+	r->bottom = r->top + (int)floor(0.5 + cw / win_drag_aspect) + bh;
+	break;
+
+  case WMSZ_TOPLEFT:
+  case WMSZ_TOPRIGHT:
+	r->top = r->bottom - (int)floor(0.5 + cw / win_drag_aspect) - bh;
+	break;
+ }
+}
+#endif
+static std::string win_snp;
+
+//
+// The scanlines-off brightness of the three Guest presets was trimmed on
+// Dec 10 2026 (menu.cpp, CRT_Off*).  A parameter set saved with the switch
+// off before then still holds the earlier brightboost and brightboost1; when
+// both match those exactly (with that preset's no_scanlines value), they are
+// moved to the new values.  Anything else is left as it is.
+//
+static std::string CRT_MoveOldOffSet(const char* preset, const std::string& params)
+{
+ static const struct
+ {
+  const char* preset;
+  double no_scanlines;
+  double old_bb, old_bb1;
+  const char* new_bb;
+  const char* new_bb1;
+ } moves[] =
+ {
+  { "crt_guest_ntsc", 1.27, 0.812, 1.328, "0.775", "1.268" },
+  { "crt_guest",      1.15, 0.803, 1.409, "0.732", "1.285" },
+  { "crt_guest_hd",   1.32, 0.85,  1.303, "0.785", "1.203" },
+ };
+
+ for(auto const& m : moves)
+ {
+  if(strcmp(m.preset, preset))
+   continue;
+
+  std::vector<std::pair<std::string, std::string>> kv;
+  size_t pos = 0;
+
+  while(pos < params.size())
+  {
+   while(pos < params.size() && (params[pos] == ' ' || params[pos] == ','))
+    pos++;
+
+   size_t end = pos;
+
+   while(end < params.size() && params[end] != ' ' && params[end] != ',')
+    end++;
+
+   if(end > pos)
+   {
+    const std::string tok = params.substr(pos, end - pos);
+    const size_t eq = tok.find('=');
+
+    if(eq == std::string::npos)
+     return params;
+
+    kv.push_back({ tok.substr(0, eq), tok.substr(eq + 1) });
+   }
+   pos = end;
+  }
+
+  auto val = [&](const char* name, double want) -> int
+  {
+   for(size_t i = 0; i < kv.size(); i++)
+    if(kv[i].first == name)
+     return (fabs(strtod(kv[i].second.c_str(), nullptr) - want) < 1e-6) ? (int)i : -2;
+   return -1;
+  };
+
+  const int ins = val("no_scanlines", m.no_scanlines);
+  const int ibb = val("brightboost", m.old_bb);
+  const int ibb1 = val("brightboost1", m.old_bb1);
+
+  if(ins < 0 || ibb < 0 || ibb1 < 0)
+   return params;
+
+  kv[ibb].second = m.new_bb;
+  kv[ibb1].second = m.new_bb1;
+
+  std::string out;
+
+  for(auto const& e : kv)
+  {
+   if(!out.empty())
+    out += ' ';
+   out += e.first + "=" + e.second;
+  }
+
+  return out;
+ }
+
+ return params;
+}
+
 static void GenerateWindowedDestRect(void)
 {
  exs = video_settings.xscale;
  eys = video_settings.yscale;
 
- screen_dest_rect.x = 0;
- screen_dest_rect.y = 0;
- screen_dest_rect.w = floor(0.5 + VideoGI->nominal_width * exs);
- screen_dest_rect.h = floor(0.5 + VideoGI->nominal_height * eys);
+ double bw = VideoGI->nominal_width * exs;
+ double bh = VideoGI->nominal_height * eys;
 
  if(rotated == MDFN_ROTATE90 || rotated == MDFN_ROTATE270)
-  std::swap(screen_dest_rect.w, screen_dest_rect.h);
+  std::swap(bw, bh);
+
+ screen_dest_rect.x = 0;
+ screen_dest_rect.y = 0;
+ screen_dest_rect.w = floor(0.5 + bw);
+ screen_dest_rect.h = floor(0.5 + bh);
+
+ screen_w = screen_dest_rect.w;
+ screen_h = screen_dest_rect.h;
+
+ if(win_user_sized && win_user_w > 0 && win_user_h > 0)
+ {
+  const double f = std::min<double>(win_user_w / bw, win_user_h / bh);
+
+  exs *= f;
+  eys *= f;
+
+  screen_w = win_user_w;
+  screen_h = win_user_h;
+
+  screen_dest_rect.w = std::max<int32>(1, std::min<int32>(screen_w, floor(0.5 + bw * f)));
+  screen_dest_rect.h = std::max<int32>(1, std::min<int32>(screen_h, floor(0.5 + bh * f)));
+  screen_dest_rect.x = (screen_w - screen_dest_rect.w) / 2;
+  screen_dest_rect.y = (screen_h - screen_dest_rect.h) / 2;
+ }
 }
 
 static bool GenerateFullscreenDestRect(void)
@@ -703,14 +940,21 @@ static bool GenerateFullscreenDestRect(void)
 
 static bool weset_glstvb = false; 
 
+bool Video_MenuAvailable(void)
+{
+ return vdriver == VDRIVER_OPENGL;
+}
+
 void Video_SetWMInputBehavior(const WMInputBehavior& beeeeees)
 {
  CurWMIB = beeeeees;
  //
  const bool fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
- const bool grab = CurWMIB.Grab;
- const bool relm = CurWMIB.MouseRel && !CurWMIB.MouseAbs && !CurWMIB.Cursor && (grab || fs);
- const bool curse = !relm && (CurWMIB.Cursor || video_settings.cursorvis == CURSORVIS_VISIBLE);
+ // The menu needs a free, visible pointer.
+ const bool menu = Menu_IsOpen();
+ const bool grab = CurWMIB.Grab && !menu;
+ const bool relm = CurWMIB.MouseRel && !CurWMIB.MouseAbs && !CurWMIB.Cursor && (grab || fs) && !menu;
+ const bool curse = !relm && (CurWMIB.Cursor || video_settings.cursorvis == CURSORVIS_VISIBLE || menu);
 
  //printf("Grab: %d, RelM: %d, Curse: %d\n", grab, relm, curse);
 
@@ -757,8 +1001,12 @@ static ModeInfo SetMode(const ModeInfo& mode)
   SetMode(new_mode);
 #endif
 
+static bool LauncherVideo_Reset(void);
+
 void Video_Sync(MDFNGI *gi)
 {
+ LauncherVideo_Reset();
+
  MDFNI_printf(_("Initializing video...\n"));
  MDFN_AutoIndent aindv(1);
 
@@ -858,6 +1106,19 @@ void Video_Sync(MDFNGI *gi)
 
  video_settings.shader = (ShaderType)MDFN_GetSettingI(snp + "shader");
  video_settings.shader_str = MDFN_GetSettingS(snp + "shader");
+
+ video_settings.shader_params.crt_params.clear();
+ if(ShaderIsCRT(video_settings.shader))
+  {
+  const std::string pname = snp + "shader." + CRT_PresetNames[video_settings.shader - SHADER_CRT_GUEST_NTSC] + ".params";
+  const std::string saved = MDFN_GetSettingS(pname);
+  const std::string moved = CRT_MoveOldOffSet(CRT_PresetNames[video_settings.shader - SHADER_CRT_GUEST_NTSC], saved);
+
+  if(moved != saved)
+   MDFNI_SetSetting(pname, moved);
+
+  video_settings.shader_params.crt_params = moved;
+ }
  //
  //
  if(0)
@@ -873,18 +1134,26 @@ void Video_Sync(MDFNGI *gi)
   }
  }
 
+ // A new window scale setting (from the menu or the command line) replaces
+ // a size the player dragged the window to.
+ if(video_settings.xscale != win_last_xscale || video_settings.yscale != win_last_yscale || win_snp != snp)
+ {
+  win_user_sized = false;
+  win_last_xscale = video_settings.xscale;
+  win_last_yscale = video_settings.yscale;
+  win_snp = snp;
+ }
+
  GenerateWindowedDestRect();
- screen_w = screen_dest_rect.w;
- screen_h = screen_dest_rect.h;
  //
  //
 
- if(screen_dest_rect.w > 16383 || screen_dest_rect.h > 16383)
-  throw MDFN_Error(0, _("Window size(%dx%d) is too large!"), screen_dest_rect.w, screen_dest_rect.h);
+ if(screen_w > 16383 || screen_h > 16383)
+  throw MDFN_Error(0, _("Window size(%dx%d) is too large!"), screen_w, screen_h);
 
  SDL_SetWindowFullscreen(window, 0);
  SDL_PumpEvents();
- SDL_SetWindowSize(window, screen_dest_rect.w, screen_dest_rect.h);
+ SDL_SetWindowSize(window, screen_w, screen_h);
  SDL_PumpEvents();
  SDL_SetWindowPosition(window, winpos_x, winpos_y);
  winpos_applied = true;
@@ -1243,28 +1512,7 @@ void Video_Sync(MDFNGI *gi)
  }
 #endif
 
- {
-  int xmu = std::max<int>(1, screen_w / 402);
-  int ymu = std::max<int>(1, screen_h / 288);
-
-  SMRect.h = 18 + 2;
-  SMRect.x = 0;
-  SMRect.y = 0;
-  SMRect.w = screen_w;
-
-  SMDRect.w = SMRect.w * xmu;
-  SMDRect.h = SMRect.h * ymu;
-  SMDRect.x = (screen_w - SMDRect.w) / 2;
-  SMDRect.y = screen_h - SMDRect.h;
-
-  if(SMDRect.x < 0)
-  {
-   SMRect.w += SMDRect.x * 2 / xmu;
-   SMDRect.w = SMRect.w * xmu;
-   SMDRect.x = 0;
-  }
-  SMSurface = new MDFN_Surface(NULL, SMRect.w, SMRect.h, SMRect.w, osd_pf);
- }
+ MakeMessageSurface();
 
  if(vdriver == VDRIVER_OPENGL)
  {
@@ -1305,10 +1553,18 @@ void Video_Init(void)
  {
   static const uint32 try_flags[2] =
   {
-   SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL,
-   SDL_WINDOW_HIDDEN
+   SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE,
+   SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE
   };
   window = SDL_CreateWindow("Mednafen", winpos_x, winpos_y, 64, 64, try_flags[i]);
+ }
+
+ if(window)
+ {
+  SDL_SetWindowMinimumSize(window, 160, 120);
+#ifdef WIN32
+  SDL_SetWindowsMessageHook(WinSizingHook, NULL);
+#endif
  }
 
  if(!window)
@@ -1616,6 +1872,125 @@ void BlitScreen(MDFN_Surface *msurface, const MDFN_Rect *DisplayRect, const int3
   if(wflags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))
   {
    return;
+  }
+
+#ifdef WIN32
+  {
+   double bw = VideoGI->nominal_width * video_settings.xscale;
+   double bh = VideoGI->nominal_height * video_settings.yscale;
+
+   if(rotated == MDFN_ROTATE90 || rotated == MDFN_ROTATE270)
+    std::swap(bw, bh);
+
+   win_drag_aspect = (bh > 0) ? bw / bh : 0;
+  }
+#endif
+
+  // The player resized or maximized the window: fit the picture to it.
+  if(!video_settings.fullscreen && !(wflags & SDL_WINDOW_FULLSCREEN) && vdriver == VDRIVER_OPENGL && ogl_blitter)
+  {
+   int ww = 0, wh = 0;
+
+   SDL_GetWindowSize(window, &ww, &wh);
+
+   if(ww > 0 && wh > 0 && (ww != screen_w || wh != screen_h))
+   {
+    //
+    // Keep the window at the picture's shape: follow the side the player
+    // changed most and set the other to match, within the screen.  A
+    // maximized window keeps its size and the picture is centred in it.
+    // If the window manager doesn't take the new size, the size it keeps
+    // is used as it is (win_snap_from), so the two never fight.  On Windows
+    // the drag itself keeps the shape (WinSizingHook), so the size the
+    // player let go at is used as it is.
+    //
+#ifndef WIN32
+    if(!(wflags & SDL_WINDOW_MAXIMIZED) && !(ww == win_snap_from_w && wh == win_snap_from_h))
+    {
+     double bw = VideoGI->nominal_width * video_settings.xscale;
+     double bh = VideoGI->nominal_height * video_settings.yscale;
+
+     if(rotated == MDFN_ROTATE90 || rotated == MDFN_ROTATE270)
+      std::swap(bw, bh);
+
+     const double aspect = bw / bh;
+     int tw = ww, th = wh;
+
+     if(screen_w > 0 && screen_h > 0 && fabs((double)wh - screen_h) / screen_h > fabs((double)ww - screen_w) / screen_w)
+      tw = (int)floor(0.5 + wh * aspect);
+     else
+      th = (int)floor(0.5 + ww / aspect);
+
+     {
+      SDL_Rect ub;
+      const int di = SDL_GetWindowDisplayIndex(window);
+
+      if(di >= 0 && !SDL_GetDisplayUsableBounds(di, &ub))
+      {
+       int bt = 0, bl = 0, bb = 0, br = 0;
+
+       SDL_GetWindowBordersSize(window, &bt, &bl, &bb, &br);
+
+       const int mw = ub.w - bl - br;
+       const int mh = ub.h - bt - bb;
+
+       if(mw > 0 && tw > mw)
+       {
+        tw = mw;
+        th = (int)floor(0.5 + tw / aspect);
+       }
+
+       if(mh > 0 && th > mh)
+       {
+        th = mh;
+        tw = (int)floor(0.5 + th * aspect);
+       }
+      }
+     }
+
+     tw = std::max<int>(tw, 160);
+     th = std::max<int>(th, 120);
+
+     if(abs(tw - ww) > 1 || abs(th - wh) > 1)
+     {
+      win_snap_from_w = ww;
+      win_snap_from_h = wh;
+      SDL_SetWindowSize(window, tw, th);
+      ww = tw;
+      wh = th;
+     }
+     else
+      win_snap_from_w = win_snap_from_h = 0;
+    }
+#endif
+
+    win_user_sized = true;
+    win_user_w = ww;
+    win_user_h = wh;
+
+    GenerateWindowedDestRect();
+    ogl_blitter->SetViewport(screen_w, screen_h);
+    MakeMessageSurface();
+    MarkNeedBBClear();
+
+    // Remember the picture's size for next time, unless maximized.
+    if(!(wflags & SDL_WINDOW_MAXIMIZED) && win_snp.size())
+    {
+     char tmp[64];
+
+     snprintf(tmp, sizeof(tmp), "%.4f", exs);
+     MDFNI_SetSetting(win_snp + "xscale", tmp);
+     snprintf(tmp, sizeof(tmp), "%.4f", eys);
+     MDFNI_SetSetting(win_snp + "yscale", tmp);
+
+     video_settings.xscale = MDFN_GetSettingF(win_snp + "xscale");
+     video_settings.yscale = MDFN_GetSettingF(win_snp + "yscale");
+     win_last_xscale = video_settings.xscale;
+     win_last_yscale = video_settings.yscale;
+
+     GenerateWindowedDestRect();
+    }
+   }
   }
  }
  //
@@ -1934,11 +2309,99 @@ void BlitScreen(MDFN_Surface *msurface, const MDFN_Rect *DisplayRect, const int3
   SDL_UpdateWindowSurface(window);
  else
  {
+  Menu_MT_Draw(window, screen_w, screen_h);
   PumpWrap();
   SDL_GL_SwapWindow(window);
   // Don't insert any GL calls after SDL_GL_SwapWindow() here that could block until the swap completes.
   //ogl_blitter->HardSync();
  }
+}
+
+//
+// Launcher frame, when no game is loaded: a plain window with its own GL
+// context, cleared and drawn over by the menu.  Video_Sync() replaces the
+// context when a game starts.
+//
+static bool LauncherVideo = false;
+
+static bool LauncherVideo_Reset(void)
+{
+ LauncherVideo = false;
+ return true;
+}
+
+bool Video_LauncherFrame(void)
+{
+ if(!LauncherVideo || !glcontext)
+ {
+  SyncCleanup();
+  VideoGI = nullptr;
+
+  if(!(SDL_GetWindowFlags(window) & SDL_WINDOW_OPENGL))
+  {
+   MDFN_Notify(MDFN_NOTICE_ERROR, _("The game list needs an OpenGL-capable window."));
+   return false;
+  }
+
+  if(!winpos_applied && !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN))
+  {
+   SDL_Rect db;
+   float ddpi = 0, hdpi = 0, vdpi = 0, dscale = 1.0f;
+
+   // 1280x900 at 100% display scaling, larger with the display's scaling.
+   if(!SDL_GetDisplayDPI(0, &ddpi, &hdpi, &vdpi) && hdpi > 96)
+    dscale = hdpi / 96.0f;
+
+   int w = (int)(1280 * dscale), h = (int)(900 * dscale);
+
+   if(!SDL_GetDisplayUsableBounds(0, &db))
+   {
+    w = std::min<int>(w, db.w * 9 / 10);
+    h = std::min<int>(h, db.h * 9 / 10);
+   }
+
+   SDL_SetWindowSize(window, w, h);
+   SDL_SetWindowPosition(window, winpos_x, winpos_y);
+  }
+
+  SDL_SetWindowTitle(window, "PC-FX PDG Mednafen");
+  SDL_ShowWindow(window);
+  SDL_PumpEvents();
+
+  SDL_GL_ResetAttributes();
+  SDL_GL_SetAttribute(SDL_GL_ACCELERATED_VISUAL, 1);
+  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+  SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+
+  if(!(glcontext = SDL_GL_CreateContext(window)))
+  {
+   MDFN_Notify(MDFN_NOTICE_ERROR, _("The game list could not create an OpenGL context: %s"), SDL_GetError());
+   return false;
+  }
+
+  SDL_GL_SetSwapInterval(1);
+
+  if(!MenuGL_Load())
+  {
+   MDFN_Notify(MDFN_NOTICE_ERROR, _("The game list could not start: an OpenGL function it needs is missing."));
+   return false;
+  }
+
+  SDL_SetRelativeMouseMode(SDL_FALSE);
+  SDL_SetWindowGrab(window, SDL_FALSE);
+  SDL_ShowCursor(SDL_TRUE);
+
+  LauncherVideo = true;
+ }
+
+ int w = 0, h = 0;
+
+ SDL_GL_GetDrawableSize(window, &w, &h);
+ MenuGL_Clear(w, h);
+ Menu_MT_Draw(window, w, h);
+ SDL_GL_SwapWindow(window);
+
+ return true;
 }
 
 void Video_Exposed(void)
