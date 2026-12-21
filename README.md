@@ -595,7 +595,9 @@ Ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu
 
 The sector rate does not change with the window. 480i needs no change: Mednafen weaves the two fields, and PCFXemu took Mednafen's field order (its commit 9802a2d).
 
-**Validation so far.** A test disc with Time Gal's own program, title file and cue sheet and a blank film track. Before the change: DISC ERROR on the first film sector, with the uncorrectable-sector notice. After: both MODE SELECTs are accepted and the film sector reads without error, then the game reports DISC ERROR because the film is blank. PCFXemu (pcfx-headless, 487cf11) stops at the same point on the same disc. Not yet run with Time Gal's real film, which is built from the Steam release.
+**Validation so far.** A disc with Time Gal's own program, title file and cue sheet and a blank film track. Before the change: DISC ERROR on the first film sector, with the uncorrectable-sector notice. After: both MODE SELECTs are accepted and the film sector reads without error, then the game reports DISC ERROR because the film is blank. PCFXemu (pcfx-headless, 487cf11) stops at the same point on the same disc.
+
+**Real disc.** Built with Sauce's web builder (time-gal-pcfx, 761babd) from the Steam release. All 169 movies matched his manifest's CRCs, so the film track is byte-identical to his build. The previous build stops at DISC ERROR. This build plays the title, the attract film, stage 1, answered and missed ACTION prompts, retries, the CONTINUE countdown and GAME OVER with no sector errors. The film shows at 256x448 with both fields in the right order, and its sound plays. A full play-through to the ending has not been run.
 
 ---
 

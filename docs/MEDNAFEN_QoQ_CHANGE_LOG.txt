@@ -2055,7 +2055,7 @@ PC-FX PDG Mednafen : change log
     variables, sanitised on load.
 
   TESTED
-    Test disc: Time Gal's timegal.cue, timegal.bin,
+    Blank-film disc: Time Gal's timegal.cue, timegal.bin,
     timegal_t01.bin and title.bin (time-gal-pcfx, branch simp,
     761babd); film track built to disc.js's layout (MSF
     headers, subheader 00 00 28 00, EDC) with blank film.
@@ -2063,9 +2063,25 @@ PC-FX PDG Mednafen : change log
     notice. After: both MODE SELECTs good, LBA 1094 read
     without error, then the game's own DISC ERROR (blank film).
     PCFXemu pcfx-headless 487cf11, same disc: same DISC ERROR.
-    Linux build: no new warnings.
-    Not run with Time Gal's real film (built from the Steam
-    release, app 3050490).
+    Linux and Windows builds: no new warnings.
+    Real disc: built with the time-gal-pcfx web builder (761babd)
+    from the Steam release (app 3050490). All 169 movies matched
+    the manifest CRCs; timegal_f2.bin 653,188,032 bytes, crc32
+    e6ea1a8a, the manifest's values.
+    Before (previous build): DISC ERROR, uncorrectable notice on
+    LBA 1094 repeated without end.
+    After: no sector errors. Title, attract film, game start,
+    stage 1 (B.C. 70000000), ACTION prompts, Left answered in
+    the window (score 1000, next scene), missed prompts (death
+    scene, GAL count down, GET READY retry), CONTINUE countdown
+    and GAME OVER all play. Film is 256x448, both fields woven
+    in the right order (line-to-line difference 2.8-6.6 as
+    woven, 4.4-9.5 with the fields swapped). Film sound plays
+    (RMS 1,100-2,700 through the film, as pcfx-headless).
+    First ACTION window measured in pcfx-headless: Left at 700
+    and 720 frames after the first Run good; 640, 670, 690 and
+    740 too soon or too late.
+    Not run: a full play-through to the ending.
 ================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------
