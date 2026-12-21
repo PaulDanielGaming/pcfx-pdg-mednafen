@@ -203,6 +203,46 @@ static SimpleFIFO<uint8> *din = NULL;
 
 static CDUtility::TOC toc;
 
+//
+// PC-FX read window: how many bytes of each 2352-byte sector a READ delivers.
+// Ported from PCFXemu (gameblabla, commits 457d7a9 2026-10-28 and ac6683b
+// 2026-10-31), which follows NEC's drive documentation and its DIAG5
+// measurements on a real PC-FX drive (CD-ROM DRIVE:FX 1.1).  Needed by Time Gal
+// for PC-FX (gameblabla, 2026-12-17), whose film is on Mode 2 Form 2 sectors.
+//
+// A program sets the window with MODE SELECT(6):
+//  * PF=0, the NEC vendor-unique 10-byte list: byte 4 holds XA (bit 7), SH
+//    (subheader skip, bit 6), EC (bit 2) and EJ (bits 1-0); byte 9 the retry
+//    count.  Time Gal sends 00 00 00 00 C1 00 00 00 00 01.
+//  * PF=1 with a SCSI-2 block descriptor: density code (00h or 81h, XA) and a
+//    block length.  Time Gal sends density 81h, 2,324 bytes.
+// Windows of 2,048 and 2,056 bytes are error-correcting: Mode 1 and Form 1
+// sectors are checked and corrected as before, and a Form 2 sector fails.
+// Larger windows deliver Mode 2 sectors without error judgement ("No error
+// check is made in Mode 2", NEC).  Stock Mednafen takes no block descriptor
+// and refuses every Form 2 sector.  The sector rate does not change with the
+// window.
+//
+static uint16 PCFXWindowLen = 2048;	// bytes per sector delivered (2048 2056 2324 2332 2336 2340)
+static uint8 PCFXWindowOfs = 16;	// where the window starts in the raw sector (fixed windows only)
+static bool PCFXWindowFixed = false;	// false: 2048-byte user data, located by the sector's own mode
+
+static bool PCFXDensityLenValid(const unsigned density, const unsigned len)
+{
+ if(density == 0x00)
+  return len == 2048 || len == 2336 || len == 2340;
+ if(density == 0x81)
+  return len == 2048 || len == 2056 || len == 2324 || len == 2332 || len == 2336 || len == 2340;
+ return false;
+}
+
+static void PCFXSetWindow(const unsigned len, const unsigned ofs, const bool fixed)
+{
+ PCFXWindowLen = len;
+ PCFXWindowOfs = ofs;
+ PCFXWindowFixed = fixed;
+}
+
 static uint32 read_sec_start;
 static uint32 read_sec;
 static uint32 read_sec_end;
@@ -321,6 +361,7 @@ static void FixOPV(void)
 static void VirtualReset(void)
 {
  InitModePages();
+ PCFXSetWindow(2048, 16, false);
 
  din->Flush();
 
@@ -687,6 +728,17 @@ static bool ValidateRawDataSector(uint8 *data, const uint32 lba)
  return(true);
 }
 
+// PC-FX windows over 2,056 bytes: Mode 2 sectors are delivered with no error
+// judgement (NEC; PCFXemu's DIAG5 measurements), so Form 2 film reads.  A Mode 1
+// sector still gets its EDC/ECC check.
+static bool PCFXMode2Window(uint8 *data, const uint32 lba)
+{
+ if(data[12 + 3] == 0x2)
+  return true;
+
+ return ValidateRawDataSector(data, lba);
+}
+
 static void DoMODESELECT6(const uint8 *cdb)
 {
  if(cdb[4])
@@ -945,6 +997,32 @@ static void FinishMODESELECT6(const uint8 *data, const uint8 data_len)
 	 fprintf(stderr, "\n");
 	}
 
+	// PC-FX, PF=0: the NEC vendor-unique 10-byte list (see PCFXWindowLen).
+	if(WhichSystem == SCSICD_PCFX && !(cd.command_buffer[1] & 0x10))
+	{
+	 if(data_len != 10 || data[3] != 0 || (data[4] & 0x38) || (data[9] & 0xF0))
+	 {
+	  CommandCCError(SENSEKEY_ILLEGAL_REQUEST, NSE_INVALID_PARAMETER);
+	  return;
+	 }
+
+	 const bool xa = (data[4] >> 7) & 1;
+	 const bool sh = (data[4] >> 6) & 1;
+	 const unsigned ej = data[4] & 3;
+
+	 if(ej == 2)
+	  PCFXSetWindow(2336, 16, true);
+	 else if(ej == 3)
+	  PCFXSetWindow(2340, 12, true);
+	 else if(xa && !sh)
+	  PCFXSetWindow(2056, 16, true);
+	 else
+	  PCFXSetWindow(2048, 16, false);
+
+	 SendStatusAndMessage(STATUS_GOOD, 0x00);
+	 return;
+	}
+
         if(data_len < 4)
         {
          CommandCCError(SENSEKEY_ILLEGAL_REQUEST, NSE_INVALID_PARAMETER);
@@ -973,7 +1051,24 @@ static void FinishMODESELECT6(const uint8 *data, const uint8 data_len)
 	 return;
 	}
 
-	// TODO: block descriptors.
+	// PC-FX: SCSI-2 block descriptor, density at +0, 24-bit block length at
+	// +5..+7.  Applied once the mode pages have been accepted.
+	bool new_window = false;
+	unsigned new_len = 2048;
+
+	if(WhichSystem == SCSICD_PCFX && block_descriptor_length == 8)
+	{
+	 const unsigned density = data[4];
+	 const unsigned len = (data[9] << 16) | (data[10] << 8) | data[11];
+
+	 if(!PCFXDensityLenValid(density, len))
+	 {
+	  CommandCCError(SENSEKEY_ILLEGAL_REQUEST, NSE_INVALID_PARAMETER);
+	  return;
+	 }
+	 new_window = true;
+	 new_len = len;
+	}
 	offset += block_descriptor_length;
 
 	// Now handle mode pages
@@ -1043,6 +1138,17 @@ static void FinishMODESELECT6(const uint8 *data, const uint8 data_len)
 	 }
 	}
 
+	if(new_window)
+	{
+	 switch(new_len)
+	 {
+	  case 2048: PCFXSetWindow(2048, 16, false); break;
+	  case 2324: PCFXSetWindow(2324, 24, true); break;
+	  case 2340: PCFXSetWindow(2340, 12, true); break;
+	  default:   PCFXSetWindow(new_len, 16, true); break;	// 2056, 2332, 2336
+	 }
+	}
+
 	SendStatusAndMessage(STATUS_GOOD, 0x00);
 }
 
@@ -1104,7 +1210,7 @@ static void DoMODESENSE6(const uint8 *cdb)
   index += 3;
  
   data_in[index++] = 0x00;	// Reserved
-  MDFN_en24msb(&data_in[index], 0x800); // Block length;
+  MDFN_en24msb(&data_in[index], (WhichSystem == SCSICD_PCFX) ? PCFXWindowLen : 0x800); // Block length;
   index += 3;
  }
 
@@ -1563,7 +1669,7 @@ static void DoREADCDCAP10(const uint8 *cdb)
   }
  }
 
- ret_bl = 2048;
+ ret_bl = (WhichSystem == SCSICD_PCFX) ? PCFXWindowLen : 2048;
 
  MDFN_en32msb(&data_in[0], ret_lba);
  MDFN_en32msb(&data_in[4], ret_bl);
@@ -3246,13 +3352,15 @@ static INLINE void RunCDRead(uint32 system_timestamp, int32 run_time)
 
      CommandCCError(SENSEKEY_ILLEGAL_REQUEST);
     }
-    else if(ValidateRawDataSector(tmp_read_buf, SectorAddr))
+    else if((WhichSystem == SCSICD_PCFX && PCFXWindowLen > 2056) ? PCFXMode2Window(tmp_read_buf, SectorAddr) : ValidateRawDataSector(tmp_read_buf, SectorAddr))
     {
      head_pos = SectorAddr;
 
      memcpy(cd.SubPWBuf, tmp_read_buf + 2352, 96);
 
-     if(tmp_read_buf[12 + 3] == 0x2)
+     if(WhichSystem == SCSICD_PCFX && PCFXWindowFixed)
+      din->Write(tmp_read_buf + PCFXWindowOfs, PCFXWindowLen);
+     else if(tmp_read_buf[12 + 3] == 0x2)
       din->Write(tmp_read_buf + 24, 2048);
      else
       din->Write(tmp_read_buf + 16, 2048);
@@ -3747,6 +3855,9 @@ void SCSICD_StateAction(StateMem* sm, const unsigned load, const bool data_only,
   SFVARN(cd_bus.DB, "DB"),
   SFVARN(cd_bus.signals, "Signals"),
   SFVAR(CurrentPhase),
+  SFVAR(PCFXWindowLen),
+  SFVAR(PCFXWindowOfs),
+  SFVAR(PCFXWindowFixed),
 
   SFVARN(cd.last_RST_signal, "last_RST"),
   SFVARN(cd.message_pending, "message_pending"),
@@ -3826,6 +3937,9 @@ void SCSICD_StateAction(StateMem* sm, const unsigned load, const bool data_only,
   din->read_pos &= din->data.size() - 1;
   din->write_pos = (din->read_pos + din->in_count) & (din->data.size() - 1);
   //printf("%d %d %d\n", din->in_count, din->read_pos, din->write_pos);
+
+  if(!PCFXDensityLenValid(0x81, PCFXWindowLen) || PCFXWindowOfs > 24)
+   PCFXSetWindow(2048, 16, false);
 
   // QoQ private build: the reset and spin-down timers are not saved; after a load the drive counts as spinning with
   // no reset pending, so the first read after a load gets no extra delay.

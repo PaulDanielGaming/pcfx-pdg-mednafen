@@ -32,9 +32,10 @@ Two of them are correctness bugs in Mednafen's PC-FX core that had gone unfound 
 11. [Power-on hang fix](#11-power-on-hang-fix-huc6270vdccpp), uninitialised VDC phase
 12. [Built-in menu](#12-built-in-menu-driversmenucpp), settings and a game list inside Mednafen
 13. [Hardware checks](#13-hardware-checks-pcfxhwcheckh), faults the console shows that Mednafen hides
-14. [Settings](#settings)
-15. [Files changed and building](#files-changed)
-16. [What was ruled out](#what-was-ruled-out)
+14. [Mode 2 Form 2 film sectors](#14-mode-2-form-2-film-sectors-cdromscsicdcpp), ported from PCFXemu for Time Gal
+15. [Settings](#settings)
+16. [Files changed and building](#files-changed)
+17. [What was ruled out](#what-was-ruled-out)
 
 ---
 
@@ -573,6 +574,31 @@ The video memory read checks, the backdrop colour, the timing of palette changes
 
 ---
 
+## 14. Mode 2 Form 2 film sectors (`cdrom/scsicd.cpp`)
+
+Ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits 457d7a9 (2026-10-28, Mode 2 Form 2 support) and ac6683b (2026-10-31, the NEC drive's read modes). His drive model follows NEC's drive documentation and his DIAG5 measurements of a real PC-FX drive (CD-ROM DRIVE:FX 1.1).
+
+**The symptom.** Sauce's [Time Gal for PC-FX](https://gameblabla.itch.io/time-gal-for-nec-pc-fx) (2026-12-17) stops at boot with DISC ERROR in Mednafen. Its film track is Mode 2 Form 2: 2,324 bytes a sector against 2,048. Stock Mednafen takes no block length from MODE SELECT and refuses every Form 2 sector ("Uncorrectable error(s) in sector 1094").
+
+**The cause.** Time Gal sets the drive's read window twice with MODE SELECT(6): the NEC vendor-unique 10-byte list (PF=0, `00 00 00 00 C1 00 00 00 00 01`: XA, subheader skip, EJ 1, one retry), then a SCSI-2 block descriptor (PF=1, density 81h, 2,324-byte blocks). Mednafen read the first as an unknown mode page and ignored the second.
+
+**The change.**
+
+| Item | Behaviour, PC-FX only |
+|---|---|
+| Vendor-unique list (PF=0) | Byte 4: XA bit 7, SH bit 6, EC bit 2, EJ bits 1-0; byte 9 retry count. Windows: EJ 2, 2,336 bytes from byte 16; EJ 3, 2,340 bytes from byte 12; XA without SH, 2,056 bytes from byte 16; otherwise 2,048 bytes of user data. A list of another length or with reserved bits set is refused. |
+| SCSI-2 block descriptor | Density 00h: 2,048, 2,336 or 2,340 bytes. Density 81h: 2,048, 2,056, 2,324, 2,332, 2,336 or 2,340 bytes. Other combinations are refused with ILLEGAL REQUEST. |
+| Reads, 2,048 and 2,056 bytes | Error-correcting as before: Mode 1 and Form 1 checked and corrected, a Form 2 sector refused. |
+| Reads, larger windows | Mode 2 sectors delivered with no error judgement ("No error check is made in Mode 2", NEC); a Mode 1 sector keeps its check. |
+| MODE SENSE, READ CAPACITY | Report the current block length. |
+| Reset, save states | The window returns to 2,048 bytes at reset and is kept in save states. |
+
+The sector rate does not change with the window. 480i needs no change: Mednafen weaves the two fields, and PCFXemu took Mednafen's field order (its commit 9802a2d).
+
+**Validation so far.** A test disc with Time Gal's own program, title file and cue sheet and a blank film track. Before the change: DISC ERROR on the first film sector, with the uncorrectable-sector notice. After: both MODE SELECTs are accepted and the film sector reads without error, then the game reports DISC ERROR because the film is blank. PCFXemu (pcfx-headless, 487cf11) stops at the same point on the same disc. Not yet run with Time Gal's real film, which is built from the Steam release.
+
+---
+
 ## Settings
 
 All in `mednafen.cfg`, no rebuild needed, and all available in the built-in menu (section 12):
@@ -656,7 +682,7 @@ mednafen/src/pcfx/rainbow.cpp         confetti repair, grey block fix
 mednafen/src/pcfx/timer.cpp           timer zero flag
 mednafen/src/pcfx/io-handler.inc      KRAM and VDC write costs
 mednafen/src/pcfx/mem-handler.inc     KRAM write cost
-mednafen/src/cdrom/scsicd.cpp         seek latency, drive read-ahead, reset and spin-down
+mednafen/src/cdrom/scsicd.cpp         seek latency, drive read-ahead, reset and spin-down, read windows (section 14)
 mednafen/src/hw_cpu/v810/v810_cpu.cpp, v810_cpu.h, v810_oploop.inc
                                       V810 flag-use stall, MUL and DIV clocks (PC-FX only)
 mednafen/src/hw_video/huc6270/vdc.cpp, vdc.h
@@ -741,7 +767,7 @@ Recorded so nobody re-treads it.
 
 ## Licence
 
-Mednafen is GPL-2, © Mednafen Team. The CRT presets in `shader_crt_data.inc` are generated from libretro/slang-shaders: crt-guest-advanced, -ntsc and -hd © guest(r), GPL-2.0-or-later; crt-easymode by EasyMode, GPL; crt-beans © 2024 Andrew Duffey, MIT (text in `mednafen/src/drivers/LICENSE_CRT_BEANS_MIT.txt`), with its blue-noise texture by Calinou, CC0. The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. PC-FX modifications are offered under the same terms as the code they modify. Dear ImGui (`mednafen/src/drivers/imgui`) is © 2014-2026 Omar Cornut, MIT (text in `mednafen/src/drivers/imgui/LICENSE.txt`). stb_image 2.30 (`mednafen/src/drivers/stb`), used for the game list snapshots, is © 2017 Sean Barrett, MIT or public domain (text in `mednafen/src/drivers/stb/LICENSE.txt`). The CC0 1.0 text is in `mednafen/src/drivers/LICENSE_CC0-1.0.txt`.
+Mednafen is GPL-2, © Mednafen Team. The CRT presets in `shader_crt_data.inc` are generated from libretro/slang-shaders: crt-guest-advanced, -ntsc and -hd © guest(r), GPL-2.0-or-later; crt-easymode by EasyMode, GPL; crt-beans © 2024 Andrew Duffey, MIT (text in `mednafen/src/drivers/LICENSE_CRT_BEANS_MIT.txt`), with its blue-noise texture by Calinou, CC0. The PC Engine CD seek model in `seektime_pce.h`, which the seek latency builds on, is © 2022 Dave Shadoff. The V810 flag-use stall and the timer zero flag fix are ported from Sauce's (gameblabla) [PCFXemu](https://github.com/gameblabla/pcfxemu), commits cc3ab0b and 5b28a36; the stall timing is David Shadoff's hardware measurement. The PC-FX drive's read windows and Mode 2 Form 2 reads (section 14) are ported from PCFXemu, commits 457d7a9 and ac6683b, © gameblabla, GPL-2. PC-FX modifications are offered under the same terms as the code they modify. Dear ImGui (`mednafen/src/drivers/imgui`) is © 2014-2026 Omar Cornut, MIT (text in `mednafen/src/drivers/imgui/LICENSE.txt`). stb_image 2.30 (`mednafen/src/drivers/stb`), used for the game list snapshots, is © 2017 Sean Barrett, MIT or public domain (text in `mednafen/src/drivers/stb/LICENSE.txt`). The CC0 1.0 text is in `mednafen/src/drivers/LICENSE_CC0-1.0.txt`.
 
 The Windows build from Actions > Build carries `COPYING`, `NOTICES_WINDOWS.txt` (each component, its licence and where its text is) and a `licenses` folder with the licence texts above, the licence files of the Fedora package each DLL comes from (for zlib and win-iconv, whose packages ship none, the texts in `mednafen/licenses-windows`), and `DLL_PACKAGES.txt`, which names that package for each DLL.
 
