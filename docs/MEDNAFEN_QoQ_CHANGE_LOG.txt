@@ -2082,6 +2082,78 @@ PC-FX PDG Mednafen : change log
     and 720 frames after the first Run good; 640, 670, 690 and
     740 too soon or too late.
     Not run: a full play-through to the ending.
+
+34. CONSOLE PORTS ON THE CONTROLLERS PAGE (Dec 23 2026)
+----------------------------------------------------------------
+
+  SYMPTOM
+    A mouse could not be put on a port from the menu: the
+    Controllers page listed only the pads found. The device
+    for each port (pcfx.input.port2 and the like) was only
+    under All settings, used the next time a game started.
+    The pads' switch starting positions (PC-FX MODE 1 and
+    MODE 2, PC Engine Mode) were not in the menu at all.
+    Mouse buttons could not be mapped by a press. The PC-FX
+    mouse sensitivity sat under Emulation and was used only
+    when a game started. Mednaffe had the device and switch
+    settings on each system's input page.
+
+  CAUSE
+    menu.cpp: the Controllers page had no port settings;
+    every setting flagged MDFNSF_SUPPRESS_DOC was left out,
+    and Mednafen flags the *.defpos switch settings so.
+    input.cpp: the press capture read keyboards and joysticks
+    only, and the menu kept mouse buttons to itself.
+    pcfx.cpp: pcfx.mouse_sensitivity had no change callback
+    (pce and pce_fast have one).
+
+  CHANGE
+    menu.cpp: Controllers page starts with the ports of the
+    game's system, or in the game list of each system listed:
+    each port's device, the switch starting positions of the
+    device on it, the multitaps and the mouse sensitivity.
+    PC-FX ports 3 to 5 and 6 to 8 listed with their multitap
+    on, PC Engine (pce) ports 2 to 5 with the TurboTap on.
+    *.defpos settings shown under All settings too;
+    *.mouse_sensitivity listed under Input. Choice names begin
+    with a capital ("None"). Mouse mappings in words ("Mouse
+    right button", "Mouse moved up").
+    input.cpp: Input_MenuSettingChanged (game thread) rebuilds
+    a port when its device or a switch starting position is
+    changed in the menu, as the device-select hotkey does;
+    during netplay, state rewinding or Mednafen's own button
+    configuration the setting is saved for the next game.
+    Input_MenuCaptureMouse takes a mouse button as the press,
+    stored as Mednafen's button configuration stores it
+    ("mouse 0x0 button_right"); capture state 4 keeps the
+    game thread and the main thread from both storing a press.
+    pcfx.cpp, pcfx/input.cpp: FXINPUT_SettingChanged on
+    pcfx.mouse_sensitivity, acting only with a PC-FX game
+    loaded; the multitaps read only when the game starts.
+
+  TESTED
+    PC-FX, Time Gal, a test-only build logging what the
+    emulated mouse receives:
+    Port 2 Gamepad to Mouse during play: host mouse movement
+    and buttons reach the PC-FX mouse (10 pixels gave 12.5 at
+    sensitivity 1.25). Sensitivity 2.5 during play: 25 per 10
+    pixels. Port 2 left button mapped by pressing the right
+    mouse button: "mouse 0x0 button_right" saved, the right
+    button then pressing both emulated buttons; Default put
+    it back. Port 1 MODE 1 at start set to B during play and
+    saved. Port 2 back to Gamepad: no mouse input reaches the
+    port. Ctrl+Shift+2 still changes the device, and the
+    Controllers page shows the device it chose.
+    PC Engine (pce), a blank HuCard image: Port 1 Gamepad to
+    Mouse and Port 2 Mode to 6-button during play; the save
+    state's port 1 section holds the mouse's moved position.
+    Game list: PC Engine and PC-FX ports shown; the PC-FX
+    port 2 multitap on lists ports 6 to 8; the TurboTap off
+    hides PC Engine ports 2 to 5; a middle mouse button and the S
+    key mapped by a press; Escape cancels a third.
+    Linux (PC-FX only, and PC-FX with both PC Engine systems)
+    and Windows (every system) build with no new warnings.
+    The Windows build has not been run on Windows.
 ================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------

@@ -346,6 +346,26 @@ void Menu_GT_Open(void)
   MenuOpen.store(true, std::memory_order_release);
 }
 
+// "<system>.input.<port>.<device>.<switch>.defpos": where a switch on an
+// emulated pad starts.
+static bool IsSwitchStartSetting(const char* name)
+{
+ const size_t n = strlen(name);
+
+ return n > 7 && !strcmp(name + n - 7, ".defpos") && strstr(name, ".input.");
+}
+
+// "<system>.input.<port>": the device on one of a system's ports.
+static bool IsPortDeviceSetting(const char* name)
+{
+ for(const MDFNGI* gi : MDFNSystems)
+  for(auto const& pi : gi->PortInfo)
+   if(pi.DeviceInfo.size() > 1 && std::string(gi->shortname) + ".input." + pi.ShortName == name)
+    return true;
+
+ return false;
+}
+
 // Applies the queued changes.  With a game running this is the game thread,
 // which also re-initialises video and sound; in the launcher there is no game
 // thread, and the main thread applies them (video settings are then used when
@@ -367,6 +387,7 @@ static void ApplyQueue(bool game_running)
  bool need_video = false;
  bool need_sound = false;
  bool need_mappings = false;
+ std::vector<std::string> port_changes;
  unsigned saved_count = 0;
  std::string result;
 
@@ -396,6 +417,9 @@ static void ApplyQueue(bool game_running)
 
    if(cs && (cs->desc.flags & MDFNSF_CAT_INPUT_MAPPING))
     need_mappings = true;
+
+   if(game_running && (IsPortDeviceSetting(c.first.c_str()) || IsSwitchStartSetting(c.first.c_str())))
+    port_changes.push_back(c.first);
   }
   else
    result = "Not changed: \"" + c.second + "\" is not a valid value for " + c.first + ".";
@@ -409,6 +433,9 @@ static void ApplyQueue(bool game_running)
 
  if(need_mappings && game_running)
   Input_ReloadMappings();
+
+ for(auto const& name : port_changes)
+  Input_MenuSettingChanged(name.c_str());
 
  if(saved_count)
   MainSaveSettings();
@@ -566,6 +593,14 @@ bool Menu_MT_Event(const SDL_Event* event)
   return false;
  }
 
+ // A mouse button pressed while waiting is the press to map; the menu itself
+ // sees no mouse buttons until the capture ends.
+ if(Input_MenuCaptureActive() && (event->type == SDL_MOUSEBUTTONDOWN || event->type == SDL_MOUSEBUTTONUP))
+ {
+  Input_MenuCaptureMouse(event);
+  return true;
+ }
+
  if(MT_Ready)
   ImGui_ImplSDL2_ProcessEvent(event);
 
@@ -677,7 +712,10 @@ static void BuildAllPages(void)
   if(cs.desc.type == MDFNST_ALIAS)
    continue;
 
-  if((flags & MDFNSF_SUPPRESS_DOC) && !(flags & MDFNSF_CAT_INPUT_MAPPING))
+  // Mednafen leaves its pad switches' starting positions ("*.defpos": the PC-FX
+  // pad's MODE 1 and MODE 2, the PC Engine pad's 2 or 6 buttons) out of its
+  // documentation; the menu shows them.
+  if((flags & MDFNSF_SUPPRESS_DOC) && !(flags & MDFNSF_CAT_INPUT_MAPPING) && !IsSwitchStartSetting(cs.desc.name))
    continue;
 
   const char* dot = strchr(cs.desc.name, '.');
@@ -703,7 +741,7 @@ static void BuildAllPages(void)
    section = "Video";
   else if((flags & MDFNSF_CAT_SOUND) || StartsWith(dot + 1, "resamp") || !strcmp(dot + 1, "forcemono"))
    section = "Sound";
-  else if((flags & MDFNSF_CAT_INPUT) || StartsWith(dot + 1, "input."))
+  else if((flags & MDFNSF_CAT_INPUT) || StartsWith(dot + 1, "input.") || !strcmp(dot + 1, "mouse_sensitivity"))
    section = "Input";
   else if(flags & MDFNSF_CAT_PATH)
    section = "Files and folders";
@@ -781,6 +819,11 @@ static const char* WhenApplied(const MDFNCS& cs)
 
  if(cs.desc.flags & MDFNSF_REQUIRES_RELOAD)
   return "Used the next time a game starts.";
+
+ // A port's device and a pad switch's starting position change at once during
+ // play (Input_MenuSettingChanged).
+ if(IsPortDeviceSetting(cs.desc.name) || IsSwitchStartSetting(cs.desc.name))
+  return nullptr;
 
  if(IsVideoSetting(cs) || StartsWith(cs.desc.name, "sound.") || cs.desc.ChangeNotification || (cs.desc.flags & MDFNSF_CAT_INPUT_MAPPING))
   return nullptr;
@@ -878,8 +921,8 @@ static bool NumberEdit(const char* label, double* v, bool integer, double scale_
 
 // One setting's editor.  Call with MenuLock held, inside a two-column table row.
 //
-// Button mappings and hotkeys: shown in words, set by pressing the key or pad
-// control (Input_MenuCapture*, input.cpp).
+// Button mappings and hotkeys: shown in words, set by pressing the key, pad
+// control or mouse button (Input_MenuCapture*, input.cpp).
 //
 
 // One part of a mapping ("keyboard 0x0 40", "joystick 0x... button_3") in words.
@@ -947,7 +990,29 @@ static std::string MappingPartText(const std::string& part)
  }
 
  if(!strcmp(dev, "mouse"))
+ {
+  // Mouse buttons and movement, as mouse.cpp names them ("button_left", "rel_y-").
+  static const char* const named[][2] =
+  {
+   { "button_left", "Mouse left button" }, { "button_middle", "Mouse middle button" }, { "button_right", "Mouse right button" },
+   { "button_x1", "Mouse button 4" }, { "button_x2", "Mouse button 5" },
+   { "rel_x-", "Mouse moved left" }, { "rel_x+", "Mouse moved right" }, { "rel_y-", "Mouse moved up" }, { "rel_y+", "Mouse moved down" },
+   { "rel_x-+", "Mouse left and right movement" }, { "rel_x+-", "Mouse left and right movement, reversed" },
+   { "rel_y-+", "Mouse up and down movement" }, { "rel_y+-", "Mouse up and down movement, reversed" },
+   { "cursor_x-+", "Mouse pointer, left and right" }, { "cursor_x+-", "Mouse pointer, left and right, reversed" },
+   { "cursor_y-+", "Mouse pointer, up and down" }, { "cursor_y+-", "Mouse pointer, up and down, reversed" },
+  };
+  unsigned n = 0;
+
+  for(auto const& e : named)
+   if(!strcmp(bn, e[0]))
+    return e[1];
+
+  if(sscanf(bn, "button_%u", &n) == 1)
+   return "Mouse button " + std::to_string(n + 1);
+
   return std::string("Mouse ") + bn;
+ }
 
  return part;
 }
@@ -1011,7 +1076,7 @@ static void MappingValue(const MDFNCS& cs, const std::string& cur, float right_w
  // The mapping, in words, is the button that sets it.
  ImGui::BeginDisabled(waiting);
  {
-  const std::string text = waiting ? std::string(pad_only ? "Press a pad control...  (Esc cancels)" : "Press a key or pad control...  (Esc cancels)") : MappingText(cur);
+  const std::string text = waiting ? std::string(pad_only ? "Press a pad control...  (Esc cancels)" : "Press a key, pad control or mouse button...  (Esc cancels)") : MappingText(cur);
 
   if(waiting)
   {
@@ -1037,7 +1102,7 @@ static void MappingValue(const MDFNCS& cs, const std::string& cur, float right_w
   {
    ImGui::Text("%s", text.c_str());
    ImGui::TextDisabled("%s", cur.c_str());
-   ImGui::Text("Click, then press the key or pad control to use in its place.");
+   ImGui::Text("Click, then press the key, pad control or mouse button to use in its place.");
    ImGui::EndTooltip();
   }
  }
@@ -1049,7 +1114,7 @@ static void MappingValue(const MDFNCS& cs, const std::string& cur, float right_w
   CapAdd = true;
   Input_MenuCaptureStart(command_key, pad_only);
  }
- ImGui::SetItemTooltip("Add another key or pad control that also works for this.");
+ ImGui::SetItemTooltip("Add another key, pad control or mouse button that also works for this.");
  ImGui::SameLine();
  if(ImGui::Button("x", ImVec2(sbw, 0)))
   SetValue(cs, "");
@@ -1413,8 +1478,9 @@ static void SettingRow(const MDFNCS& cs, const char* label = nullptr)
 	   }
 	 }
 
-	 // Choice descriptions are sentences; as list entries they read better without the full stop.
- auto NoStop = [](const char* t) { std::string r(t); if(r.size() > 1 && r.back() == '.' && r[r.size() - 2] != '.') r.pop_back(); return r; };
+	 // Choice descriptions are sentences; as list entries they read better without the full stop,
+	 // and with a capital letter ("none", a port with nothing on it, reads "None").
+ auto NoStop = [](const char* t) { std::string r(t); if(r.size() > 1 && r.back() == '.' && r[r.size() - 2] != '.') r.pop_back(); if(!r.empty() && r[0] >= 'a' && r[0] <= 'z') r[0] -= 'a' - 'A'; return r; };
  std::string preview = sel ? (sel->description ? NoStop(sel->description) : std::string(sel->string)) : cur;
 
 	 if(ImGui::BeginCombo("##v", preview.c_str(), ImGuiComboFlags_HeightLarge))
@@ -2815,13 +2881,125 @@ static void PagePrefs(void)
 }
 
 //
-// Controllers: the joysticks and pads Mednafen found, in the order the button
-// mappings number them ("Pad 1", "Pad 2").
+// Controllers: the console ports of the system being played (or, in the game
+// list, of each system it shows), then the joysticks and pads Mednafen found,
+// in the order the button mappings number them ("Pad 1", "Pad 2").
 //
+
+// Whether a port has anything on it: the PC-FX's ports 3 to 5 and 6 to 8 come
+// with a multitap on port 1 or port 2, the PC Engine's ports 2 to 5 with the
+// multitap (TurboTap).
+static bool PortConnected(const std::string& sys, unsigned port)
+{
+ auto on = [](const std::string& name)
+ {
+  const MDFNCS* cs = FindSetting(name.c_str());
+
+  return !cs || atoi(CurValue(*cs).c_str()) != 0;
+ };
+
+ if(sys == "pcfx")
+  return port < 2 || on((port <= 4) ? "pcfx.input.port1.multitap" : "pcfx.input.port2.multitap");
+
+ if(sys == "pce")
+  return port == 0 || on("pce.input.multitap");
+
+ return true;
+}
+
+// One system's ports: the device on each, the starting positions of the
+// switches on that device, the multitap and the mouse sensitivity.
+static void ConsolePorts(const MDFNGI* gi)
+{
+ const std::string sys = gi->shortname;
+ const std::vector<MDFNCS>& settings = *MDFNI_GetSettings();
+ bool table = false;
+ auto begin = [&]()
+ {
+  if(!table)
+  {
+   Heading((SystemName(gi) + " ports").c_str());
+   table = BeginSettingsTable(("ports_" + sys).c_str());
+  }
+
+  return table;
+ };
+
+ for(unsigned port = 0; port < gi->PortInfo.size(); port++)
+ {
+  if(!PortConnected(sys, port))
+   continue;
+
+  const std::string base = sys + ".input." + gi->PortInfo[port].ShortName;
+  const MDFNCS* dev = FindSetting(base.c_str());
+  const std::string dev_name = dev ? CurValue(*dev) : (gi->PortInfo[port].DeviceInfo.size() ? std::string(gi->PortInfo[port].DeviceInfo[0].ShortName) : std::string());
+  const std::string sw_prefix = base + "." + dev_name + ".";
+  std::vector<const MDFNCS*> switches;
+
+  for(const MDFNCS& cs : settings)
+   if(IsSwitchStartSetting(cs.desc.name) && !strncmp(cs.desc.name, sw_prefix.c_str(), sw_prefix.size()))
+    switches.push_back(&cs);
+
+  // The settings list is not kept in name order; MODE 1 goes before MODE 2.
+  std::sort(switches.begin(), switches.end(), [](const MDFNCS* a, const MDFNCS* b) { return strcmp(a->desc.name, b->desc.name) < 0; });
+
+  if(!dev && switches.empty())
+   continue;
+
+  if(!begin())
+   return;
+
+  const std::string port_name = gi->PortInfo[port].FullName;
+
+  if(dev)
+   SettingRow(*dev, port_name.c_str());
+
+  for(const MDFNCS* sw : switches)
+  {
+   // 'Default position for switch "MODE 1".' gives "MODE 1".
+   const std::string d = sw->desc.description ? sw->desc.description : "";
+   const size_t q0 = d.find('"'), q1 = d.rfind('"');
+   const std::string sw_name = (q0 != std::string::npos && q1 > q0) ? d.substr(q0 + 1, q1 - q0 - 1) : std::string(sw->desc.name);
+   const std::string label = port_name + ": " + sw_name + " switch at start";
+
+   SettingRow(*sw, label.c_str());
+  }
+ }
+
+ for(const char* sfx : { ".input.port1.multitap", ".input.port2.multitap", ".input.multitap", ".mouse_sensitivity" })
+ {
+  const MDFNCS* cs = FindSetting((sys + sfx).c_str());
+
+  if(!cs || !begin())
+   continue;
+
+  SettingRow(*cs, strcmp(sfx, ".mouse_sensitivity") ? nullptr : "Mouse sensitivity");
+ }
+
+ if(table)
+ {
+  ImGui::EndTable();
+  Note("A port's device and the switch positions change at once during play.  A multitap is used the next time a game starts, and the ports it adds are listed once it is on.");
+ }
+}
+
+static std::vector<std::string> ShownSystems(void);
+static bool SystemShown(const std::vector<std::string>& shown, const std::string& sys);
+
 static void PageControllers(void)
 {
  const unsigned n = JoystickManager::GetCount();
+ const std::vector<std::string> shown = ShownSystems();
 
+ for(const MDFNGI* gi : MDFNSystems)
+ {
+  if(CurGame ? strcmp(gi->shortname, CurGame->shortname) != 0 : (!SystemShown(shown, gi->shortname) || !strcmp(gi->shortname, "demo") || !strcmp(gi->shortname, "cdplay")))
+   continue;
+
+  ConsolePorts(gi);
+ }
+
+ Heading("Pads found");
  Note("The joysticks and gamepads Mednafen found when it started, numbered as the button mappings show them.  Mappings name a pad by its ID, so a pad keeps its mappings on another port.  To set a mapping, click it on the system's page under All settings and press the button.");
  ImGui::Spacing();
 

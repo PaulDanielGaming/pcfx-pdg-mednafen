@@ -117,17 +117,21 @@ static int InputTypes[TOTAL_PORTS];
 static void *data_ptr[TOTAL_PORTS];
 static uint32 data_latch[TOTAL_PORTS];
 
-static void SyncSettings(void);
+static void SyncSettings(bool init);
 
 void FXINPUT_Init(void)
 {
- SyncSettings();
+ SyncSettings(true);
  RemakeDevices();
 }
 
+// A setting with this callback changed during play (the soft reset and mouse
+// sensitivity settings).  Mednafen calls it with any game loaded, so it does
+// nothing unless that game is a PC-FX one.
 void FXINPUT_SettingChanged(const char *name)
 {
- SyncSettings();
+ if(MDFNGameInfo && !strcmp(MDFNGameInfo->shortname, "pcfx"))
+  SyncSettings(false);
 }
 
 
@@ -441,12 +445,17 @@ const std::vector<InputPortInfoStruct> PCFXPortInfo =
  { "port8", "Port 8", InputDeviceInfo, "gamepad" },
 };
 
-static void SyncSettings(void)
+// The multitaps are part of the emulated hardware, read only when the game starts.
+static void SyncSettings(bool init)
 {
  DisableSR = MDFN_GetSettingB("pcfx.disable_softreset");
  MDFNGameInfo->mouse_sensitivity = MDFN_GetSettingF("pcfx.mouse_sensitivity");
- MultiTapEnabled = MDFN_GetSettingB("pcfx.input.port1.multitap");
- MultiTapEnabled |= MDFN_GetSettingB("pcfx.input.port2.multitap") << 1;
+
+ if(init)
+ {
+  MultiTapEnabled = MDFN_GetSettingB("pcfx.input.port1.multitap");
+  MultiTapEnabled |= MDFN_GetSettingB("pcfx.input.port2.multitap") << 1;
+ }
 }
 
 }

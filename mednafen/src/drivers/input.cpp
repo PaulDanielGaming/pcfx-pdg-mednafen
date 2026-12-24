@@ -1097,6 +1097,70 @@ static void IncSelectedDevice(unsigned int port)
 }
 
 //
+// Built-in menu, game thread: a port's device, or the starting position of a
+// switch on the port's device, was changed in the menu.  The port is rebuilt at
+// once, as the device-select hotkey rebuilds it; the setting is saved either way.
+//
+void Input_MenuSettingChanged(const char* name)
+{
+ if(!CurGame)
+  return;
+
+ for(unsigned port = 0; port < CurGame->PortInfo.size() && port < 16; port++)
+ {
+  const std::string base = std::string(CurGame->shortname) + ".input." + CurGame->PortInfo[port].ShortName;
+  const bool device_setting = (base == name);
+  bool switch_setting = false;
+
+  if(!device_setting && PIDC[port].Device)
+  {
+   const std::string dev_prefix = base + "." + PIDC[port].Device->ShortName + ".";
+   const size_t nl = strlen(name);
+
+   switch_setting = !strncmp(name, dev_prefix.c_str(), dev_prefix.size()) && nl > 7 && !strcmp(name + nl - 7, ".defpos");
+  }
+
+  if(!device_setting && !switch_setting)
+   continue;
+
+  if(device_setting && CurGame->PortInfo[port].DeviceInfo.size() <= 1)
+   return;
+
+  if(MDFNDnetplay || RewindState || IConfig == (Port1 + port))
+  {
+   MDFN_Notify(MDFN_NOTICE_STATUS, _("Port %u: the change is used the next time a game starts."), port + 1);
+   return;
+  }
+
+  if(device_setting)
+  {
+   const std::string want = MDFN_GetSettingS(name);
+   unsigned device = PIDC[port].CurrentDeviceIndex;
+
+   for(unsigned d = 0; d < CurGame->PortInfo[port].DeviceInfo.size(); d++)
+    if(!MDFN_strazicmp(CurGame->PortInfo[port].DeviceInfo[d].ShortName, want.c_str()))
+     device = d;
+
+   if(device == PIDC[port].CurrentDeviceIndex && !(CurGame->DesiredInput.size() > port && CurGame->DesiredInput[port].device_name))
+    return;
+
+   // A device the game asked for gives way to the one chosen.
+   if(CurGame->DesiredInput.size() > port)
+    CurGame->DesiredInput[port] = NULL;
+  }
+
+  KillPortInfo(port);
+  BuildPortInfo(CurGame, port);
+  CalcWMInputBehavior();
+
+  if(device_setting)
+   MDFN_Notify(MDFN_NOTICE_STATUS, _("%s selected on port %d"), CurGame->PortInfo[port].DeviceInfo[PIDC[port].CurrentDeviceIndex].FullName, port + 1);
+
+  return;
+ }
+}
+
+//
 // Don't use CTRL+ALT modifier for any defaults(due to AltGr on Windows, and usage as WM/OS-level hotkeys).
 //
 #define MK(x)			"keyboard 0x0 " KBD_SCANCODE_STRING(x)
@@ -2115,7 +2179,7 @@ static void CheckCommandKeys(void)
 //
 // Built-in menu: one mapping set by a press (see input.h).
 //
-static std::atomic<int> MenuCapState(0);	// 0 idle, 1 starting, 2 waiting for a press, 3 done
+static std::atomic<int> MenuCapState(0);	// 0 idle, 1 starting, 2 waiting for a press, 4 press being stored, 3 done
 static bool MenuCapCommandKey;
 static bool MenuCapPadOnly;	// the game list's pad navigation: joystick controls only
 static std::string MenuCapResult;
@@ -2139,12 +2203,40 @@ static void MenuCaptureStep(void)
    bc.Flags = 0;
    bc.ANDGroupCont = false;
    bc.Scale = 4096;
-   MenuCapResult = BCGToString(std::vector<ButtConfig>({ bc }));
 
+   // A mouse button pressed on the main thread at the same moment may get there first.
    int expected = 2;
-   MenuCapState.compare_exchange_strong(expected, 3, std::memory_order_acq_rel);
+   if(MenuCapState.compare_exchange_strong(expected, 4, std::memory_order_acq_rel))
+   {
+    MenuCapResult = BCGToString(std::vector<ButtConfig>({ bc }));
+    MenuCapState.store(3, std::memory_order_release);
+   }
   }
  }
+}
+
+void Input_MenuCaptureMouse(const SDL_Event* event)
+{
+ if(MenuCapPadOnly || event->type != SDL_MOUSEBUTTONDOWN || event->button.state != SDL_PRESSED || !event->button.button)
+  return;
+
+ int expected = 2;
+ if(!MenuCapState.compare_exchange_strong(expected, 4, std::memory_order_acq_rel))
+  return;
+
+ // As Mednafen's own button configuration stores a mouse button.
+ ButtConfig bc;
+
+ bc.DeviceType = BUTTC_MOUSE;
+ bc.DeviceNum = 0;
+ bc.DeviceID = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+ bc.ButtonNum = MouseMan::MOUSE_BN_TYPE_BUTTON | (event->button.button - 1);
+ bc.Flags = 0;
+ bc.ANDGroupCont = false;
+ bc.Scale = 4096;
+
+ MenuCapResult = BCGToString(std::vector<ButtConfig>({ bc }));
+ MenuCapState.store(3, std::memory_order_release);
 }
 
 void Input_MenuCaptureStart(bool command_key, bool pad_only)
@@ -2163,7 +2255,7 @@ bool Input_MenuCaptureActive(void)
 {
  const int st = MenuCapState.load(std::memory_order_acquire);
 
- return st == 1 || st == 2;
+ return st == 1 || st == 2 || st == 4;
 }
 
 bool Input_MenuCaptureTake(std::string* mapping)
