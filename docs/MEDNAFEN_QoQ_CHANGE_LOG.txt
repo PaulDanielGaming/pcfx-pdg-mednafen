@@ -2154,6 +2154,30 @@ PC-FX PDG Mednafen : change log
     Linux (PC-FX only, and PC-FX with both PC Engine systems)
     and Windows (every system) build with no new warnings.
     The Windows build has not been run on Windows.
+
+35. LINES SHOWN ON THE PICTURE PAGE (Dec 24 2026)
+----------------------------------------------------------------
+
+  SYMPTOM
+    The first and last lines of the picture shown
+    (pcfx.slstart, pcfx.slend) were only under All settings,
+    PC-FX, Emulation, as "First rendered scanline" and
+    "Last rendered scanline".
+
+  CHANGE
+    menu.cpp: the Picture page has a Lines shown section,
+    "First line shown" and "Last line shown", with the number
+    of lines they give and the full range, for any system
+    with the two settings (PC-FX, PC Engine). All settings
+    lists them under Video.
+
+  TESTED
+    PC-FX, Time Gal: 4 and 235 read "232 lines are shown".
+    Set to 0 and 239 from the Picture page: saved, "240 lines
+    are shown", and the next start's window at 4 times is
+    1152x960 (1152x928 before).
+    Linux (both test builds) and Windows build with no new
+    warnings.
 ================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------

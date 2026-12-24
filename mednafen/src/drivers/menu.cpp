@@ -226,6 +226,11 @@ static bool IsVideoSetting(const MDFNCS& cs)
  if(StartsWith(cs.desc.name, "video.") || (cs.desc.flags & MDFNSF_CAT_VIDEO))
   return true;
 
+ // The first and last lines of the picture shown ("pcfx.slstart", "pcfx.slend").
+ if(const char* dot = strchr(cs.desc.name, '.'))
+  if(!strcmp(dot + 1, "slstart") || !strcmp(dot + 1, "slend"))
+   return true;
+
  if(sfx)
  {
   for(const char* t : tsfx)
@@ -2526,6 +2531,31 @@ static void PagePicture(const std::string& sys)
   for(auto const& r : rows)
    SettingByName(sys + "." + r[0], r[1]);
   ImGui::EndTable();
+ }
+
+ // The lines of the console's picture that are shown; not every system has the settings.
+ {
+  const MDFNCS* first = FindSetting((sys + ".slstart").c_str());
+  const MDFNCS* last = FindSetting((sys + ".slend").c_str());
+
+  if(first && last)
+  {
+   Heading("Lines shown");
+   if(BeginSettingsTable("lines"))
+   {
+    SettingRow(*first, "First line shown");
+    SettingRow(*last, "Last line shown");
+    ImGui::EndTable();
+   }
+
+   const int f = atoi(CurValue(*first).c_str()), l = atoi(CurValue(*last).c_str());
+   const std::string range = "(" + std::string(first->desc.minimum ? first->desc.minimum : "0") + " to " + (last->desc.maximum ? last->desc.maximum : "239") + ")";
+
+   if(l >= f)
+    Note((std::to_string(l - f + 1) + " lines are shown.  The full picture is every line " + range + ".  Used the next time a game starts.").c_str());
+   else
+    Note("The last line shown has to be at or after the first.");
+  }
  }
 
  Heading("Display");
