@@ -241,7 +241,7 @@ The shaders that fail stay in the list. At 5x the two auto interpolation shaders
 
 ### CRT presets (December 2026)
 
-Five CRT shaders from the libretro [slang-shaders](https://github.com/libretro/slang-shaders) collection run in Mednafen's OpenGL driver. Each draws scanlines, a phosphor mask and beam spread from the 240-line picture, the way a CRT filled the space between lines.
+Five of the CRT shaders, from the libretro [slang-shaders](https://github.com/libretro/slang-shaders) collection, run in Mednafen's OpenGL driver. Each draws scanlines, a phosphor mask and beam spread from the 240-line picture, the way a CRT filled the space between lines.
 
 | `pcfx.shader` | preset | passes | author, licence |
 |---|---|---|---|
@@ -319,11 +319,48 @@ The calibration was made with the picture 1440 pixels wide and 5 screen rows per
 - Vertical rise with scanlines off: 0.84 to 0.91 lines.
 - Line-to-line brightness on a white field: 0 at every whole number of rows per line; at 4.655 rows, 1.1 to 1.5% with scanlines on, and 0.4 to 0.6% at 9.31 rows, which shows as some scanlines thicker than others.
 
-`pcfx.stretch` now defaults to `aspect_int` (stock Mednafen: `aspect_mult2`): 4 rows per line at 1080p as before, 9 at 4K in place of 8, so the picture is 2088 pixels tall at 4K and every scanline is the same thickness at both. No other setting changes between 1080p and 4K. The mask (Guest `masksize`, Easymode `MASK_SIZE`) is drawn in screen pixels, so at 4K the same setting makes stripes half as wide as at 1080p. It now follows the picture's width: 1 up to 2159 pixels wide, 2 from 2160 (4K), and so on, keeping the stripes the same size on screen; a value set by hand is kept. At 4K with size 2 the flat-field difference is unchanged (within 0.03). CRT Beans sets its mask in triads per screen width and needs nothing.
+`pcfx.stretch` now defaults to `aspect_int` (stock Mednafen: `aspect_mult2`): 4 rows per line at 1080p as before, 9 at 4K in place of 8, so every scanline is the same thickness at both. `pcfx.slstart` and `pcfx.slend` default to 0 and 239 (stock Mednafen: 4 and 235), so all 240 lines are shown and the picture fills the screen's height at 4K, 2592x2160. At 1080p it is 1152x960.
+
+### Shaders at 4K (December 2026)
+
+A CRT's phosphors are red, green and blue stripes, in sets of three (triads). The [CRT Database](https://crtdatabase.com) lists mask pitches of 0.87 mm (Panasonic CT-27G6) and 0.73 mm (Samsung TX-S2783) for 27-inch TVs, which is 630 to 750 triads across the screen. A 1080p picture is 1152 pixels wide, under two pixels to a triad. At 4K it is 2592 wide, about four. The calibrated values now come in two sets, chosen from the width of the picture on screen: one below 2160 pixels wide (1080p, 1440p and most windows) and one from 2160 (4K full screen). There is no switch for this. The set follows the picture when it goes from full screen to a window, and the menu shows the values of the set in use.
+
+Three shaders are written for 4K (`shader_crt4k.inc`). They share one model: the video signal at the console's S-Video bandwidth, an electron beam that widens with brightness and is integrated over each screen row, phosphors drawn on the screen's own subpixels, and light scattered in the glass.
+
+| `pcfx.shader` | model | triads across the picture at 4K |
+|---|---|---|
+| `crt_4k_tv` | TV with a slot mask | 648 |
+| `crt_4k_grille` | TV with an aperture grille (unbroken vertical stripes) | 648 |
+| `crt_4k_monitor` | studio monitor: sharper, finer mask, narrower beam | 864 |
+
+The mask and the beam only move light around. A stripe's light is raised by as much as the dark ones lose, and where a stripe is already at the screen's full brightness the dark ones fill in, so the picture stays as bright as without a shader. Triads are rounded to whole screen pixels, three at the least. Below 4K the same shaders work with coarser stripes. `LAYOUT` 1 suits a screen with BGR subpixels.
+
+The other CRT shaders at 4K:
+
+- Guest (all three): `shadowMask` 11 at `masksize` 1, red, green and blue stripes four screen pixels to a triad, in place of magenta and green pairs; `maskstr` 0.5 and `mcut` 0.9, with brightness and gamma fitted again for scanlines on and off. With the mask turned off, the set for smaller pictures applies.
+- Easymode: `MASK_SIZE` 1, one screen pixel to a colour (864 triads).
+- CRT Beans: `DynamicMaskTriads` 720.
+- Goat: edges as soft in proportion as at 1080p.
+- Mednafen's own scanlines, from 6 screen rows per line: a smooth beam profile, brightest in the middle of the line, with the same light as the bright and dark halves used at smaller sizes.
+
+From 8K, `masksize` and `MASK_SIZE` go to 2. A value set by hand is kept at every size.
+
+| preset | 4K values, scanlines on: `brightboost`, `brightboost1`, `gamma_out` | scanlines off | flat-field difference at 4K, on / off |
+|---|---|---|---|
+| `crt_guest_ntsc` | 1.178, 2.308, 2.357 | 1.137, 1.675, 2.114 | 1.18 / 1.12 |
+| `crt_guest` | 1.211, 2.619, 2.836 | 0.684, 1.778, 2.869 | 1.13 / 1.83 |
+| `crt_guest_hd` | 1.014, 2.125, 2.131 | 1.050, 1.555, 1.959 | 1.14 / 1.26 |
+| `crt_easymode` | as at 1080p | as at 1080p | 0.96 / 1.17 |
+| `crt_beans` | as at 1080p | always on | 2.68 |
+| `crt_4k_tv` | | | 1.00 / 1.06 |
+| `crt_4k_grille` | | | 1.11 / 1.02 |
+| `crt_4k_monitor` | | | 1.15 / 1.08 |
+
+White on a flat field is 248 to 255 of 255 in every case. At 1920x1080 full screen the five CRT presets, Goat, Mednafen's scanlines and no shader were compared with the previous build on the same frame: identical. Tested on Mesa llvmpipe at 3840x2160. Speed on a graphics card at 4K has not been measured.
 
 ### Resizable window (December 2026)
 
-The window can be resized by dragging an edge or corner, or maximized. Stock Mednafen's window can't be resized. The window keeps the picture's shape (the `xscale`:`yscale` ratio): drag the bottom edge and the width follows. On Windows the shape is kept during the drag itself (`WM_SIZING`): a side edge sets the height, the top or bottom edge sets the width, and a corner sets the height from the width. Elsewhere the window sets its other side when the new size arrives, following the side changed most and staying within the screen. A maximized window keeps the screen's size, with the picture centred and black borders on the sides. The CRT presets redraw at the new size, and the mask size follows the picture's width as above. When the window isn't maximized, the picture's new size is saved to `pcfx.xscale` and `pcfx.yscale`, so the window opens at that size next time. Setting the window size in the menu or on the command line puts the window back to that scale. In a window the picture fills the window, so the scale is rarely a whole number; full screen keeps `aspect_int`. The game list's window can be resized too.
+The window can be resized by dragging an edge or corner, or maximized. Stock Mednafen's window can't be resized. The window keeps the picture's shape (the `xscale`:`yscale` ratio): drag the bottom edge and the width follows. On Windows the shape is kept during the drag itself (`WM_SIZING`): a side edge sets the height, the top or bottom edge sets the width, and a corner sets the height from the width. Elsewhere the window sets its other side when the new size arrives, following the side changed most and staying within the screen. A maximized window keeps the screen's size, with the picture centred and black borders on the sides. The CRT presets redraw at the new size, and the calibrated set follows the picture's width as above. When the window isn't maximized, the picture's new size is saved to `pcfx.xscale` and `pcfx.yscale`, so the window opens at that size next time. Setting the window size in the menu or on the command line puts the window back to that scale. In a window the picture fills the window, so the scale is rarely a whole number; full screen keeps `aspect_int`. The game list's window can be resized too.
 
 Each preset also takes overrides from `pcfx.shader.<preset>.params`, for example `pcfx.shader.crt_easymode.params BRIGHT_BOOST=1.20,GAMMA_OUTPUT=1.80`. Names are the preset's own parameter names (listed in `shader_crt_data.inc`). A name the preset lacks, or a value that is not a number, is reported and skipped. An empty setting keeps the calibrated defaults.
 
@@ -345,7 +382,7 @@ Played with `crt_easymode` at 1620x1160 on the first build, and with all five pr
 
 ### Settings
 
-`pcfx.shader` defaults to `none`, with `pcfx.videoip` 1 (bilinear smoothing). `crt_guest_ntsc`, `crt_guest`, `crt_guest_hd`, `crt_easymode` and `crt_beans` select a CRT preset. The `pcfx.ntsc` lines in a cfg from an earlier build are ignored, and `pcfx.shader ravu` or `ipynotx` counts as `none`.
+`pcfx.shader` defaults to `none`, with `pcfx.videoip` 1 (bilinear smoothing). `crt_4k_tv`, `crt_4k_grille`, `crt_4k_monitor`, `crt_guest_ntsc`, `crt_guest`, `crt_guest_hd`, `crt_easymode` and `crt_beans` select a CRT preset. The `pcfx.ntsc` lines in a cfg from an earlier build are ignored, and `pcfx.shader ravu` or `ipynotx` counts as `none`.
 
 ### Verify it yourself
 
@@ -486,11 +523,11 @@ Settings are changed from inside Mednafen, during a game, with no editing of `me
 
 **In a game.** F4 (`command.toggle_menu`) opens the menu and pauses the game. Escape, F4 or Resume game closes it. With "Game keeps running" ticked, the game runs behind the menu without input, so colour changes show as they are made.
 
-**Scanlines switch.** One switch turns scanlines on or off whichever shader is in use. It sits on the menu's top bar and at the top of the Picture page, and Shift+F4 (`command.toggle_scanlines`) does the same during play without the menu. Off turns off every source: Mednafen's own (`<system>.scanlines`), Goat's (`shader.goat.slen`) and the CRT preset's own (Guest `no_scanlines`, Easymode `SCANLINE_STRENGTH`). On turns on the shader's own, Goat's, or with any other shader Mednafen's at `menu.scanline_level` % (default 30; turning the switch off remembers the strength in use). For a CRT preset the switch moves every parameter of its scanline-free calibration (section 3) between its two calibrated values, and with Mednafen's own scanlines it moves `pcfx.gamma` between its calibrated values for that strength and for none; a value changed by hand stays as it is. CRT Beans always draws scanlines, and the switch says so. Letting go of Shift before F4 does not open the menu.
+**Scanlines switch.** One switch turns scanlines on or off whichever shader is in use. It sits on the menu's top bar and at the top of the Picture page, and Shift+F4 (`command.toggle_scanlines`) does the same during play without the menu. Off turns off every source: Mednafen's own (`<system>.scanlines`), Goat's (`shader.goat.slen`) and the CRT preset's own (Guest `no_scanlines`, Easymode `SCANLINE_STRENGTH`, the 4K shaders' `SCANLINES`). On turns on the shader's own, Goat's, or with any other shader Mednafen's at `menu.scanline_level` % (default 30; turning the switch off remembers the strength in use). For a CRT preset the switch moves every parameter of its scanline-free calibration (section 3) between its two calibrated values, and with Mednafen's own scanlines it moves `pcfx.gamma` between its calibrated values for that strength and for none; a value changed by hand stays as it is. CRT Beans always draws scanlines, and the switch says so. Letting go of Shift before F4 does not open the menu.
 
 The pages:
 
-- Picture: the shader, the options of the selected CRT preset beside the build's calibrated values (section 3), scaling, the lines shown and display. Lines shown holds the first and last lines of the console's picture that are displayed (`pcfx.slstart` and `pcfx.slend`, 4 and 235 by default, 232 lines; 0 and 239 show all 240), with the count they give; they are used the next time a game starts, and All settings lists them under Video. The CRT options start with the main controls of that preset: Scanlines and Mask on or off, with mask strength, sharpness, brightness and the like as sliders. Every parameter of the preset follows, under the shader author's own name and range, grouped as the shader groups them. The Calibrated column follows the Scanlines switch, as do the blue marking of a changed value, the count of changed parameters and All calibrated; clicking a calibrated value puts it back. When Mednafen's own scanlines are on as well, the page says so and offers to turn them off. Picking a shader sets up its calibrated values with it: the CRT preset's own parameters with no overrides, no Mednafen scanlines, special scaler or temporal blur on top, and the colour defaults the presets were fitted on (section 2).
+- Picture: the shader, the options of the selected CRT preset beside the build's calibrated values (section 3), scaling, the lines shown and display. Lines shown holds the first and last lines of the console's picture that are displayed (`pcfx.slstart` and `pcfx.slend`, 0 and 239 by default, all 240 lines; stock Mednafen shows 4 to 235), with the count they give; they are used the next time a game starts, and All settings lists them under Video. The CRT options start with the main controls of that preset: Scanlines and Mask on or off, with mask strength, sharpness, brightness and the like as sliders. Every parameter of the preset follows, under the shader's own name and range, grouped as the shader groups them. The Calibrated column follows the Scanlines switch, as do the blue marking of a changed value, the count of changed parameters and All calibrated; clicking a calibrated value puts it back. When Mednafen's own scanlines are on as well, the page says so and offers to turn them off. Picking a shader sets up its calibrated values with it: the CRT preset's own parameters with no overrides, no Mednafen scanlines, special scaler or temporal blur on top, and the colour defaults the presets were fitted on (section 2).
 - Colour (PC-FX): `pcfx.chroma_gain` and `pcfx.gamma`, which now take effect while a game runs, with their calibrated values for the scanlines in use and a Calibrated colour button that puts both back.
 - Accuracy (PC-FX): the hardware-measured settings of sections 6 to 10, in five groups (CD drive, V810 CPU, memory and K-BUS, video chips, sound). One switch turns the CD seek latency and drive timing on with every CD drive setting at its calibrated value, or off with stock Mednafen's behaviour (no seek delay, 64 KB buffer, no read-ahead, no reset or spin-up delays). Each other group has a button that restores its calibrated values.
 - Controllers: the console's ports, then the joysticks and gamepads Mednafen found, numbered as the button mappings show them ("Pad 1"), with the ID each mapping names. During a game the ports are those of its system; in the game list they are those of each system listed (Choose systems). Each port has its device (gamepad, mouse or none; PC Engine (pce) also offers its Tsushin keyboard), and a pad has the starting position of each of its switches: MODE 1 and MODE 2 on the PC-FX pad, Mode (2 or 6 buttons) on the PC Engine pad. The multitap switches and the mouse sensitivity follow. A port's device and the switch positions change at once during play, as Mednafen's device-select hotkey (Ctrl+Shift and the port number) changes them; the mouse sensitivity also changes at once. A multitap is used the next time a game starts, and the ports it adds (PC-FX 3 to 8, PC Engine 2 to 5) are listed once it is on.
@@ -608,8 +645,10 @@ All in `mednafen.cfg`, no rebuild needed, and all available in the built-in menu
 ```
 pcfx.chroma_gain       0.5–2.0    colour purity, 1.0 = plain BT.601, default 0.93 (fitted to hardware, section 2)
 pcfx.gamma             0.5–2.0    midtone depth, 1.0 = off, default 0.96 (fitted to hardware, section 2)
-pcfx.shader            none       default; or a CRT preset: crt_guest_ntsc, crt_guest,
+pcfx.shader            none       default; or a CRT preset: crt_4k_tv, crt_4k_grille,
+                                  crt_4k_monitor, crt_guest_ntsc, crt_guest,
                                   crt_guest_hd, crt_easymode, crt_beans (section 3)
+pcfx.slstart, slend    0, 239     first and last lines shown, default 0 and 239 in this build (section 3)
 pcfx.videoip           1          bilinear smoothing with no shader, default 1 in this build (section 3)
 pcfx.stretch           aspect_int full-screen scaling by whole numbers, default aspect_int in this build (section 3)
 pcfx.xscale, yscale    4          window size; also saved when the window is resized (section 3)
@@ -669,6 +708,8 @@ Test logs, set in the environment rather than the cfg: `PCFX_DRIVE_LOG=1` prints
 
 A cfg written by a build before December 2026 holds `pcfx.chroma_gain 0.96`, `pcfx.gamma 0.97` and the `pcfx.ntsc` lines. Set the colour lines to the values above, or delete them so the defaults apply. The `pcfx.ntsc` lines are ignored.
 
+A cfg written by a build before December 26, 2026 holds `pcfx.slstart 4` and `pcfx.slend 235`, which show 232 lines. The Default buttons of Lines shown on the menu's Picture page set 0 and 239.
+
 **Two warnings.** Mednafen writes every setting back to the cfg on exit, including command-line flags — there is no temporary override. And an unset setting is stored as `name ` with a trailing space that *is* the value separator; stripping trailing whitespace globally makes thousands of lines unparseable.
 
 ---
@@ -695,9 +736,11 @@ mednafen/src/drivers/shader.cpp, shader.h
                                       CRT preset entry points (section 3)
 mednafen/src/drivers/shader_crt.inc, shader_crt_data.inc
                                       CRT preset runner and the cross-compiled presets (section 3)
+mednafen/src/drivers/shader_crt4k.inc
+                                      the 4K shaders and the calibrated values for 4K (section 3)
 mednafen/src/drivers/opengl.cpp, opengl.h
                                       framebuffer objects, OpenGL 3.0 entry points, CRT pass hook
-                                      after the frame upload
+                                      after the frame upload, smooth scanlines at 4K
 mednafen/src/drivers/video.cpp        CRT preset shader choices and names, PC-FX smoothing default, CRT parameter settings,
                                       resizable window,
                                       menu drawing and the game list's window (section 12)
@@ -736,7 +779,7 @@ Section 10 changes `hw_cpu/v810/v810_cpu.cpp`, `v810_cpu.h` and `v810_oploop.inc
 
 Section 12 also changes `king.cpp`, `king.h` and `pcfx.cpp` (colour settings applied while a game runs).
 
-Everything else is stock. `shader_crt.inc` and `shader_crt_data.inc` are `#include`d into `shader.cpp` rather than compiled separately. The built-in menu adds source files, listed in `src/drivers/Makefile.am` and in the committed `src/drivers/Makefile.in`. The CI runs `configure` and `make` without `autoreconf` and builds from the committed `Makefile.in`, so a `Makefile.am` edit alone would be ignored.
+Everything else is stock. `shader_crt.inc`, `shader_crt_data.inc` and `shader_crt4k.inc` are `#include`d into `shader.cpp` rather than compiled separately. The built-in menu adds source files, listed in `src/drivers/Makefile.am` and in the committed `src/drivers/Makefile.in`. The CI runs `configure` and `make` without `autoreconf` and builds from the committed `Makefile.in`, so a `Makefile.am` edit alone would be ignored.
 
 Build exactly as upstream: see `README_linux_compile.md`, `README_Windows_compile.md`, `README_macOS_compile.md`. `build_windows.sh` cross-compiles the Windows binary on Linux using the same Fedora container recipe the CI uses.
 

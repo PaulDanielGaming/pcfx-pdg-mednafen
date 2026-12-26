@@ -1635,10 +1635,29 @@ static std::map<std::string, std::string> ParseParams(const std::string& s)
 
 //
 // CRT options.  Every parameter carries the shader author's own description and range
-// (shader_crt_desc.inc, from the "#pragma parameter" lines), is shown in the order and
+// (shader_crt_desc.inc, from the "#pragma parameter" lines; the 4K shaders' own are
+// below), is shown in the order and
 // groups the shaders declare, and each preset has a short set of main controls on top.
 //
 #include "shader_crt_desc.inc"
+
+// The 4K shaders (shader_crt4k.inc), in the order of their parameter tables.
+static const CRT_ParamInfo crt_4k_info[12] =
+{
+ { "Scanlines (0: off, 1: on)", 0.0f, 1.0f, 1.0f, 0 },	// SCANLINES
+ { "Brightness", 0.5f, 1.2f, 0.01f, 0 },	// BRIGHTNESS
+ { "Edge width (console pixels, 10 to 90%; lower is sharper)", 0.2f, 2.0f, 0.05f, 0 },	// EDGE
+ { "Beam size, dark areas (part of a line)", 0.1f, 0.6f, 0.01f, 0 },	// BEAM_DARK
+ { "Beam size, bright areas (part of a line)", 0.2f, 0.7f, 0.01f, 0 },	// BEAM_BRIGHT
+ { "Mask (0: none, 1: aperture grille, 2: slot mask)", 0.0f, 2.0f, 1.0f, 0 },	// MASK_TYPE
+ { "Mask strength", 0.0f, 1.0f, 0.05f, 0 },	// MASK_STRENGTH
+ { "Phosphor triads across the picture", 200.0f, 1200.0f, 10.0f, 0 },	// TRIADS
+ { "Slot mask, darkness between slots", 0.0f, 1.0f, 0.05f, 0 },	// SLOT_STRENGTH
+ { "Screen's subpixel order (0: RGB, 1: BGR)", 0.0f, 1.0f, 1.0f, 0 },	// LAYOUT
+ { "Glow in the glass", 0.0f, 0.3f, 0.01f, 0 },	// GLOW
+ { "Glow size (lines)", 1.0f, 12.0f, 0.5f, 0 },	// GLOW_SIZE
+};
+static const unsigned short crt_4k_order[12] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
 
 struct CRT_DescSet
 {
@@ -1655,6 +1674,9 @@ static const CRT_DescSet CRT_Desc[] =
  { crt_guest_hd_info, crt_guest_hd_order, sizeof(crt_guest_hd_info) / sizeof(crt_guest_hd_info[0]) },
  { crt_easymode_info, crt_easymode_order, sizeof(crt_easymode_info) / sizeof(crt_easymode_info[0]) },
  { crt_beans_info, crt_beans_order, sizeof(crt_beans_info) / sizeof(crt_beans_info[0]) },
+ { crt_4k_info, crt_4k_order, 12 },
+ { crt_4k_info, crt_4k_order, 12 },
+ { crt_4k_info, crt_4k_order, 12 },
 };
 static_assert(sizeof(CRT_Desc) / sizeof(CRT_Desc[0]) == sizeof(CRT_PresetNames) / sizeof(CRT_PresetNames[0]), "CRT_Desc and CRT_PresetNames differ");
 
@@ -1696,6 +1718,18 @@ static const CRT_MainControl CRT_MainEasymode[] =
  { "Brightness", "BRIGHT_BOOST", false, 0, 0, "1 leaves the brightness as it is." },
 };
 
+static const CRT_MainControl CRT_Main4K[] =
+{
+ { "Scanlines", "SCANLINES", true, 0.0, 1.0, "Untick for a picture without scanlines." },
+ { "Mask", "MASK_TYPE", true, 0.0, 1.0, "The red, green and blue phosphors.  Untick to turn them off." },
+ { "Mask strength", "MASK_STRENGTH", false, 0, 0, "How strong the phosphor pattern is.  The picture's brightness doesn't change." },
+ { "Beam size", "BEAM_BRIGHT", false, 0, 0, "The width of the beam in bright areas.  Smaller gives darker gaps between lines." },
+ { "Softness", "EDGE", false, 0, 0, "Lower is sharper, higher is softer.  0.85 is the console's own over S-Video." },
+ { "Brightness", "BRIGHTNESS", false, 0, 0, "1 is as bright as the picture without a shader; less leaves room for the beam and mask to show in white." },
+ { "Glow", "GLOW", false, 0, 0, "Light spreading in the glass around bright areas.  0 is off." },
+ { "Subpixel order", "LAYOUT", false, 0, 0, "0 for a screen with RGB subpixels, 1 for BGR.  If white areas look tinted up close, try the other one." },
+};
+
 static const CRT_MainControl CRT_MainBeans[] =
 {
  { "Mask", "MaskType", true, 0.0, 1.0, "The phosphor pattern of a CRT screen.  Untick to turn it off." },
@@ -1723,6 +1757,7 @@ struct CRT_OffParam
 static const CRT_OffParam CRT_OffGuestNTSC[] = { { "no_scanlines", 1.27 }, { "brightboost", 0.775 }, { "brightboost1", 1.268 }, { "gamma_out", 2.106 } };
 static const CRT_OffParam CRT_OffGuest[] = { { "no_scanlines", 1.15 }, { "brightboost", 0.732 }, { "brightboost1", 1.285 }, { "gamma_out", 2.528 } };
 static const CRT_OffParam CRT_OffGuestHD[] = { { "no_scanlines", 1.32 }, { "brightboost", 0.785 }, { "brightboost1", 1.203 }, { "gamma_out", 1.894 } };
+static const CRT_OffParam CRT_Off4K[] = { { "SCANLINES", 0.0 } };
 static const CRT_OffParam CRT_OffEasymode[] = { { "SCANLINE_STRENGTH", 0.0 }, { "SHARPNESS_V", 0.0 }, { "BRIGHT_BOOST", 1.197 }, { "GAMMA_OUTPUT", 1.935 } };
 
 static void CRT_OffSetFor(unsigned which, const CRT_OffParam** p, size_t* n)
@@ -1740,6 +1775,17 @@ static void CRT_OffSetFor(unsigned which, const CRT_OffParam** p, size_t* n)
   *p = CRT_OffGuestHD, *n = sizeof(CRT_OffGuestHD) / sizeof(CRT_OffGuestHD[0]);
  else if(!strcmp(name, "crt_easymode"))
   *p = CRT_OffEasymode, *n = sizeof(CRT_OffEasymode) / sizeof(CRT_OffEasymode[0]);
+ else if(!strncmp(name, "crt_4k_", 7))
+  *p = CRT_Off4K, *n = sizeof(CRT_Off4K) / sizeof(CRT_Off4K[0]);
+}
+
+// The scanlines-off value for the size of the picture on screen; the table above holds the
+// values for a picture smaller than 4K.
+static double CRT_OffValue(unsigned which, const CRT_OffParam& op)
+{
+ double v;
+
+ return CRT_SizeCalibrated(which, op.name, true, &v) ? v : op.value;
 }
 
 static char CRTFilter[64];
@@ -1772,11 +1818,11 @@ static double CRT_CurrentValue(unsigned which, unsigned pi, const std::map<std::
 {
  auto it = over.find(CRT_PresetParamName(which, pi));
 
- return (it != over.end()) ? strtod(it->second.c_str(), nullptr) : CRT_PresetParamDefault(which, pi);
+ return (it != over.end()) ? CRT_ForThisSize(which, it->first.c_str(), strtod(it->second.c_str(), nullptr)) : CRT_PresetParamDefault(which, pi);
 }
 
 // The preset's scanlines are off: Guest's scanline-free mode is on (the shader switches to it
-// above 0.025), or Easymode's scanline strength is 0.
+// above 0.025), Easymode's scanline strength is 0, or the 4K shaders' SCANLINES is 0.
 static bool CRT_ScanlinesOff(unsigned which, const std::map<std::string, std::string>& over)
 {
  int pi;
@@ -1786,6 +1832,9 @@ static bool CRT_ScanlinesOff(unsigned which, const std::map<std::string, std::st
 
  if((pi = CRT_FindParam(which, "SCANLINE_STRENGTH")) >= 0)
   return CRT_CurrentValue(which, pi, over) <= 0.0;
+
+ if((pi = CRT_FindParam(which, "SCANLINES")) >= 0)
+  return CRT_CurrentValue(which, pi, over) < 0.5;
 
  return false;
 }
@@ -1803,7 +1852,7 @@ static double CRT_Calibrated(unsigned which, unsigned pi, bool scan_off)
 
   for(size_t i = 0; i < n; i++)
    if(!strcmp(op[i].name, name))
-    return op[i].value;
+    return CRT_OffValue(which, op[i]);
  }
 
  return CRT_PresetParamDefault(which, pi);
@@ -1928,8 +1977,8 @@ static void CRT_SetScanlines(const MDFNCS& pcs, std::map<std::string, std::strin
   const char* name = CRT_PresetParamName(which, pi);
   const double defv = CRT_PresetParamDefault(which, pi);
   const double v = CRT_CurrentValue(which, pi, over);
-  const double from = on ? op[i].value : defv;
-  const double to = on ? defv : op[i].value;
+  const double from = on ? CRT_OffValue(which, op[i]) : defv;
+  const double to = on ? defv : CRT_OffValue(which, op[i]);
 
   if(i != 0 && fabs(v - from) > 1e-6)
    continue;
@@ -1992,6 +2041,8 @@ static void CRT_MainControlsFor(unsigned which, const CRT_MainControl** mc, size
 {
  if(!strcmp(CRT_PresetNames[which], "crt_easymode"))
   *mc = CRT_MainEasymode, *count = sizeof(CRT_MainEasymode) / sizeof(CRT_MainEasymode[0]);
+ else if(!strncmp(CRT_PresetNames[which], "crt_4k_", 7))
+  *mc = CRT_Main4K, *count = sizeof(CRT_Main4K) / sizeof(CRT_Main4K[0]);
  else if(!strcmp(CRT_PresetNames[which], "crt_beans"))
   *mc = CRT_MainBeans, *count = sizeof(CRT_MainBeans) / sizeof(CRT_MainBeans[0]);
  else

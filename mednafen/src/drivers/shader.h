@@ -20,15 +20,19 @@ enum ShaderType
 	SHADER_GOAT,
 
 
-	// CRT presets (shader_crt.inc), in the order of CRT_Presets[].
+	// CRT presets (shader_crt.inc), in the order of CRT_Preset().
 	SHADER_CRT_GUEST_NTSC,
 	SHADER_CRT_GUEST,
 	SHADER_CRT_GUEST_HD,
 	SHADER_CRT_EASYMODE,
 	SHADER_CRT_BEANS,
+	// Made for a 4K display (shader_crt4k.inc).
+	SHADER_CRT_4K_TV,
+	SHADER_CRT_4K_GRILLE,
+	SHADER_CRT_4K_MONITOR,
 };
 
-static INLINE bool ShaderIsCRT(ShaderType t) { return t >= SHADER_CRT_GUEST_NTSC && t <= SHADER_CRT_BEANS; }
+static INLINE bool ShaderIsCRT(ShaderType t) { return t >= SHADER_CRT_GUEST_NTSC && t <= SHADER_CRT_4K_MONITOR; }
 
 struct ShaderParams
 {
@@ -52,12 +56,20 @@ struct ShaderParams
 };
 
 // Setting-name stems of the CRT presets, in ShaderType order from SHADER_CRT_GUEST_NTSC.
-static const char* const CRT_PresetNames[] = { "crt_guest_ntsc", "crt_guest", "crt_guest_hd", "crt_easymode", "crt_beans" };
+static const char* const CRT_PresetNames[] = { "crt_guest_ntsc", "crt_guest", "crt_guest_hd", "crt_easymode", "crt_beans", "crt_4k_tv", "crt_4k_grille", "crt_4k_monitor" };
 
 // Each preset's parameters with the build's calibrated defaults (built-in menu).
 unsigned CRT_PresetParamCount(unsigned which);
 const char* CRT_PresetParamName(unsigned which, unsigned index);
 float CRT_PresetParamDefault(unsigned which, unsigned index);
+
+// Some calibrated values differ for a picture of 4K size (shader_crt4k.inc, CRT_SizeValues).
+// CRT_PresetParamDefault gives the value for the size of the picture last drawn.
+// CRT_SizeCalibrated gives a parameter's value for that size with scanlines on or off, and
+// returns false when the parameter has one value for every size.  CRT_ForThisSize turns a saved
+// value that is the other size's calibrated one into this size's; any other value is kept.
+bool CRT_SizeCalibrated(unsigned which, const char* name, bool scan_off, double* v);
+double CRT_ForThisSize(unsigned which, const char* name, double v);
 
 class OpenGL_Blitter;
 class CRT_Chain;

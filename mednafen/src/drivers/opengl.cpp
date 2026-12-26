@@ -490,7 +490,8 @@ void OpenGL_Blitter::Blit(const MDFN_Surface *src_surface, const MDFN_Rect *src_
 
   p_glEnable(GL_BLEND);
 
-  p_glBindTexture(GL_TEXTURE_2D, textures[1]);
+  // With 6 or more screen rows to a line there is room for the shape of a beam (textures[4]).
+  p_glBindTexture(GL_TEXTURE_2D, textures[(dest_rect->h >= 6 * (original_src_rect->h >> yh_shift)) ? 4 : 1]);
   p_glBlendFunc(GL_DST_COLOR, GL_SRC_ALPHA);
 
   p_glBegin(GL_QUADS);
@@ -541,9 +542,9 @@ void OpenGL_Blitter::HardSync(uint64 timeout)
 void OpenGL_Blitter::Cleanup(void)
 {
  if(textures[0])
-  p_glDeleteTextures(4, &textures[0]);
+  p_glDeleteTextures(5, &textures[0]);
 
- textures[0] = textures[1] = textures[2] = textures[3] = 0;
+ textures[0] = textures[1] = textures[2] = textures[3] = textures[4] = 0;
 
  if(DummyBlack)
  {
@@ -647,7 +648,7 @@ OpenGL_Blitter::OpenGL_Blitter(int scanlines, ShaderType pixshader, const Shader
  PixelFormat = 0;
  PixelType = 0;
 
- for(unsigned i = 0; i < 4; i++)
+ for(unsigned i = 0; i < 5; i++)
   textures[i] = 0;
 
  using_scanlines = 0;
@@ -768,7 +769,7 @@ OpenGL_Blitter::OpenGL_Blitter(int scanlines, ShaderType pixshader, const Shader
 
  MDFN_indent(-1);
 
- p_glGenTextures(4, &textures[0]);
+ p_glGenTextures(5, &textures[0]);
  using_scanlines = 0;
 
  shader = NULL;
@@ -892,6 +893,30 @@ OpenGL_Blitter::OpenGL_Blitter(int scanlines, ShaderType pixshader, const Shader
   }
   p_glPixelStorei(GL_UNPACK_ROW_LENGTH, 64);
   p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 256 * 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf.get());
+
+  // The same scanlines as a smooth beam, brightest in the middle of each line, 8 steps to a
+  // line.  The profile is a raised cosine in light (gamma 2.2) from full brightness down to the
+  // dark row's, so its mean is that of one bright and one dark row and the picture is as bright.
+  const double dark = pow(1.0 - std::min<int>(100, abs(scanlines)) / 100.0, 2.2);
+
+  buf.reset(new uint8[4 * 256 * 8 * 4]);
+  for(int y = 0; y < 256 * 8; y++)
+  {
+   const double light = (1.0 + dark) / 2 - (1.0 - dark) / 2 * cos(2 * M_PI * ((y & 7) + 0.5) / 8);
+
+   for(int x = 0; x < 4; x++)
+   {
+    uint8* const p = &buf[(y * 4 + x) * 4];
+
+    p[0] = p[1] = p[2] = 0;
+    p[3] = (uint8)floor(0.5 + 255 * pow(light, 1 / 2.2));
+   }
+  }
+  p_glBindTexture(GL_TEXTURE_2D, textures[4]);
+  p_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+  p_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+  p_glPixelStorei(GL_UNPACK_ROW_LENGTH, 4);
+  p_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, 256 * 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf.get());
  }
  p_glBindTexture(GL_TEXTURE_2D, textures[3]);
  p_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);

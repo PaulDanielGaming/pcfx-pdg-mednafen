@@ -311,7 +311,7 @@ class OpenGL_Blitter
  GLenum PixelType, OSDPixelType;// For glTexSubImage2D()
 
  int gl_screen_w, gl_screen_h;
- GLuint textures[4];		// emulated fb, scanlines, osd, raw(netplay)
+ GLuint textures[5];		// emulated fb, scanlines, osd, raw(netplay), smooth scanlines
 
  int using_scanlines;	// Don't change to bool.
  unsigned int last_w, last_h;

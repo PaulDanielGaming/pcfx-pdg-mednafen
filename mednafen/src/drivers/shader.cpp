@@ -108,22 +108,44 @@ static std::string MakeProgIpolate(unsigned ipolate_axis)	// X & 1, Y & 2, sharp
 
 
 #include <zlib.h>
+#include <atomic>
 #include "shader_crt.inc"
 
 // Parameter tables of the CRT presets, for the built-in menu.  "which" indexes CRT_PresetNames.
 unsigned CRT_PresetParamCount(unsigned which)
 {
- return (which < sizeof(CRT_Presets) / sizeof(CRT_Presets[0])) ? CRT_Presets[which].param_count : 0;
+ return (which < CRT_PRESET_COUNT) ? CRT_Preset(which).param_count : 0;
 }
 
 const char* CRT_PresetParamName(unsigned which, unsigned index)
 {
- return CRT_Presets[which].params[index].name;
+ return CRT_Preset(which).params[index].name;
 }
 
 float CRT_PresetParamDefault(unsigned which, unsigned index)
 {
- return CRT_Presets[which].params[index].value;
+ double v;
+
+ if(CRT_SizeCalibrated(which, CRT_PresetParamName(which, index), false, &v))
+  return (float)v;
+
+ return CRT_Preset(which).params[index].value;
+}
+
+bool CRT_SizeCalibrated(unsigned which, const char* name, bool scan_off, double* v)
+{
+ const CRT_SizeValue* sv = (which < CRT_PRESET_COUNT) ? CRT_FindSizeValue(CRT_Preset(which).name, name) : nullptr;
+
+ if(!sv)
+  return false;
+
+ *v = sv->Get(CRT_Picture4K.load(std::memory_order_relaxed), scan_off);
+ return true;
+}
+
+double CRT_ForThisSize(unsigned which, const char* name, double v)
+{
+ return (which < CRT_PRESET_COUNT) ? CRT_ConvertForSize(CRT_Preset(which).name, name, v, CRT_Picture4K.load(std::memory_order_relaxed)) : v;
 }
 
 static std::string BuildGoat(const bool slen)
@@ -132,6 +154,7 @@ static std::string BuildGoat(const bool slen)
 
 ret += "\n\
 uniform ivec2 MaskDim;\n\
+uniform int MaskScale;\n\
 uniform vec3 TexRGBAdj[400];\n\
 uniform float TexXCoordAdj;\n\
 uniform vec3 TexYCoordAdj;\n\
@@ -144,7 +167,7 @@ uniform float YSharp;\n\
 \n\
 void main(void)\n\
 {\n\
- ivec2 fc = ivec2(gl_FragCoord);\n\
+ ivec2 fc = ivec2(gl_FragCoord) / MaskScale;\n\
  ivec2 di = fc - MaskDim * (fc / MaskDim);\n\
 \n\
  vec2 texelIndex = vec2(gl_TexCoord[0]) * TexSize - float(0.5);\n\
@@ -317,9 +340,12 @@ OpenGL_Blitter_Shader::OpenGL_Blitter_Shader(OpenGL_Blitter *in_oblt, ShaderType
 	  case SHADER_CRT_GUEST_HD:
 	  case SHADER_CRT_EASYMODE:
 	  case SHADER_CRT_BEANS:
-		if(strcmp(CRT_Presets[OurType - SHADER_CRT_GUEST_NTSC].name, CRT_PresetNames[OurType - SHADER_CRT_GUEST_NTSC]))
+	  case SHADER_CRT_4K_TV:
+	  case SHADER_CRT_4K_GRILLE:
+	  case SHADER_CRT_4K_MONITOR:
+		if(strcmp(CRT_Preset(OurType - SHADER_CRT_GUEST_NTSC).name, CRT_PresetNames[OurType - SHADER_CRT_GUEST_NTSC]))
 		 throw MDFN_Error(0, _("CRT shader table order does not match the shader list."));
-		CRT = new CRT_Chain(oblt, &CRT_Presets[OurType - SHADER_CRT_GUEST_NTSC], params.crt_params);
+		CRT = new CRT_Chain(oblt, &CRT_Preset(OurType - SHADER_CRT_GUEST_NTSC), params.crt_params);
 		break;
 
 	  default:
@@ -499,11 +525,18 @@ void OpenGL_Blitter_Shader::ShaderBegin(const int gl_screen_w, const int gl_scre
 	 float ipc_drw = dest_rect->w;
 	 float ipc_drh = dest_rect->h;
 
+	 // Tuned for pictures of about 1000 to 1500 rows.  At 4K the picture's edges are made as soft
+	 // in proportion as at 1080p; the mask stays one screen pixel to a step, about 860 triads
+	 // across, and is drawn larger from 8K.
+	 const int edge_scale = std::max<int>(1, (int)floor(dest_rect->h / 1440.0 + 0.5));
+
+	 oblt->p_glUniform1iARB(oblt->p_glGetUniformLocationARB(CSP[0].p, "MaskScale"), std::max<int>(1, (int)floor(dest_rect->h / 2880.0 + 0.5)));
+
 	 if(rotated == MDFN_ROTATE90 || rotated == MDFN_ROTATE270)
  	  std::swap(ipc_drw, ipc_drh);
 
-         oblt->p_glUniform1fARB(oblt->p_glGetUniformLocationARB(CSP[0].p, "XSharp"), std::max<float>(1.0, ipc_drw / rect->w * 0.25));
-         oblt->p_glUniform1fARB(oblt->p_glGetUniformLocationARB(CSP[0].p, "YSharp"), std::max<float>(1.0, ipc_drh / rect->h * 0.25));
+         oblt->p_glUniform1fARB(oblt->p_glGetUniformLocationARB(CSP[0].p, "XSharp"), std::max<float>(1.0, ipc_drw / rect->w * 0.25 / edge_scale));
+         oblt->p_glUniform1fARB(oblt->p_glGetUniformLocationARB(CSP[0].p, "YSharp"), std::max<float>(1.0, ipc_drh / rect->h * 0.25 / edge_scale));
 
 	 float xpp = (float)1.0 / dest_rect->w;
 	 float ypp = (float)1.0 / dest_rect->h;

@@ -2179,6 +2179,73 @@ PC-FX PDG Mednafen : change log
     Linux (both test builds) and Windows build with no new
     warnings.
 ================================================================
+36. 4K SHADERS AND 240 LINES BY DEFAULT (Dec 26 2026)
+----------------------------------------------------------------
+
+  LINES SHOWN
+    pcfx.slstart and pcfx.slend default to 0 and 239 (stock 4
+    and 235): 240 lines, 960 pixels tall at 1080p, 2160 at 4K.
+    PC Engine defaults unchanged. A cfg holding 4 and 235
+    keeps them.
+
+  NEW SHADERS (drivers/shader_crt4k.inc)
+    crt_4k_tv       slot mask       720 triads (648 drawn)
+    crt_4k_grille   aperture grille 720 triads (648 drawn)
+    crt_4k_monitor  aperture grille 960 triads (864 drawn)
+    Four passes: signal, two glow passes, screen. Beam: a
+    Gaussian per colour, widening with the signal, integrated
+    over each screen row. Mask: a subpixel is lit where it lies
+    in a stripe of its own colour; triads in whole screen
+    pixels, 3 or more. Light kept by construction.
+    Written for this build in GLSL 1.30, run by CRT_Chain.
+
+  TWO CALIBRATED SETS (CRT_SizeValues, CRT_Chain::SizeParams)
+    From a picture 2160 pixels wide the 4K values apply:
+      Guest (all)   shadowMask 11, masksize 1, maskstr 0.5,
+                    mcut 0.9
+      crt_guest_ntsc  brightboost 1.178, brightboost1 2.308,
+                      gamma_out 2.357; scanlines off 1.137,
+                      1.675, 2.114
+      crt_guest       1.211, 2.619, 2.836; off 0.684, 1.778,
+                      2.869
+      crt_guest_hd    1.014, 2.125, 2.131; off 1.050, 1.555,
+                      1.959
+      crt_beans     DynamicMaskTriads 720 (550 below)
+    A set saved by the Scanlines switch at one size is read as
+    the other size's set at the other size. A value set by hand
+    is kept. Guest with the mask off uses the smaller size's
+    values at every size.
+    Automatic mask size: round(width / 2880), from 1 to 4, so 1
+    at 4K (2 before, section 26).
+
+  GOAT
+    Edges at 4K as soft in proportion as at 1080p; mask scaled
+    from 8K. shader.cpp.
+
+  MEDNAFEN'S SCANLINES
+    From 6 screen rows per line: a raised cosine in linear light
+    from full brightness to the dark row's, brightest in the
+    middle of the line, 8 steps per line. Mean light equals one
+    bright and one dark row. At 9 rows per line the old pattern
+    drew 5 dark rows to 4 bright, 4% too dark. opengl.cpp.
+
+  TESTED
+    Linux, Mesa llvmpipe. Flat-field difference on 57 colours,
+    picture 2592 wide at 9 rows per line, scanlines on / off:
+    crt_guest_ntsc 1.18 / 1.12, crt_guest 1.13 / 1.83,
+    crt_guest_hd 1.14 / 1.26, crt_easymode 0.96 / 1.17,
+    crt_beans 2.68, crt_4k_tv 1.00 / 1.06, crt_4k_grille 1.11 /
+    1.02, crt_4k_monitor 1.15 / 1.08. White 248 to 255.
+    Full screen at 3840x2160 in the emulator: every CRT shader,
+    Goat, Mednafen's scanlines at 30%, no shader; the menu; the
+    Scanlines switch with crt_4k_tv and crt_guest; a crt_guest
+    scanlines-off set saved below 4K, shown as calibrated.
+    Full screen at 1920x1080 against the previous build, same
+    frame: the five presets, Goat, scanlines at 30% and no
+    shader identical.
+    Linux and Windows build with no new warnings.
+    Not tested: speed at 4K on a graphics card.
+================================================================
 SETTINGS REFERENCE
 ----------------------------------------------------------------
   All live in mednafen.cfg, no rebuild needed, and all are in
@@ -2258,7 +2325,11 @@ SETTINGS REFERENCE
   pcfx.gamma             0.5-2.0    midtone depth, 1.0 = off,
                                     default 0.96 (fitted to the
                                     hardware capture)
-  pcfx.shader            none       default; crt_guest_ntsc,
+  pcfx.slstart, slend    0, 239     first and last lines shown
+                                    (section 36; stock 4, 235)
+  pcfx.shader            none       default; crt_4k_tv,
+                                    crt_4k_grille, crt_4k_monitor
+                                    (section 36), crt_guest_ntsc,
                                     crt_guest, crt_guest_hd,
                                     crt_easymode, crt_beans
                                     (section 16) or another
@@ -2275,7 +2346,8 @@ SETTINGS REFERENCE
                                     "name=value" pairs; empty keeps
                                     the calibrated defaults
                                     (section 17); a second set for
-                                    scanlines off (section 25)
+                                    scanlines off (section 25) and
+                                    others at 4K (section 36)
 
   A cfg from a build before December 2026 holds chroma_gain
   0.96, gamma 0.97 and pcfx.ntsc lines. Set or delete the

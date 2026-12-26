@@ -276,11 +276,14 @@ static const MDFNSetting_EnumList Shader_List[] =
     { "ipxnotysharper", SHADER_IPXNOTYSHARPER, 	gettext_noop("Sharper linear interpolation on X axis only.") },
     { "ipynotxsharper", SHADER_IPYNOTXSHARPER, 	gettext_noop("Sharper linear interpolation on Y axis only.") },
 
-    { "goat", 		SHADER_GOAT, 		gettext_noop("Goat"), gettext_noop("Mednafen's own shader: a simple approximation of a color TV CRT look.  Intended for fullscreen modes with a vertical resolution of around 1000 to 1500 pixels.  Doesn't simulate halation and electron beam energy distribution nuances.") },
+    { "goat", 		SHADER_GOAT, 		gettext_noop("Goat"), gettext_noop("Mednafen's own shader: a simple approximation of a color TV CRT look.  Intended for fullscreen modes of about 1000 rows or more; at 4K its edges are softened to match.  Doesn't simulate halation and electron beam energy distribution nuances.") },
 
     // "ravu" was removed in December 2026; a saved setting falls back to none.
     { "ravu",		SHADER_NONE },
 
+    { "crt_4k_tv",	SHADER_CRT_4K_TV,	gettext_noop("CRT 4K TV, slot mask"), gettext_noop("Made for a 4K display: a consumer TV set.  Electron beam, red, green and blue phosphor slots and glow in the glass, at an S-Video picture's sharpness.  4 passes.  Needs OpenGL 3.0.") },
+    { "crt_4k_grille",	SHADER_CRT_4K_GRILLE,	gettext_noop("CRT 4K TV, aperture grille"), gettext_noop("Made for a 4K display: a TV set whose phosphors are unbroken vertical stripes, with slightly clearer scanlines than the slot mask.  4 passes.  Needs OpenGL 3.0.") },
+    { "crt_4k_monitor",	SHADER_CRT_4K_MONITOR,	gettext_noop("CRT 4K studio monitor"), gettext_noop("Made for a 4K display: a professional monitor, sharper, with a finer mask and strong scanlines.  4 passes.  Needs OpenGL 3.0.") },
     { "crt_guest_ntsc",	SHADER_CRT_GUEST_NTSC,	gettext_noop("CRT Guest Advanced NTSC"), gettext_noop("Set up as S-Video.  CRT scanlines, mask and glow with NTSC luma/chroma filtering; composite artifacting and fringing are off, as on an S-Video connection.  19 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
     { "crt_guest",	SHADER_CRT_GUEST,	gettext_noop("CRT Guest Advanced"), gettext_noop("CRT scanlines, mask and glow on an RGB signal.  12 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },
     { "crt_guest_hd",	SHADER_CRT_GUEST_HD,	gettext_noop("CRT Guest Advanced HD"), gettext_noop("The HD version of Guest Advanced, with its own vertical filter and blur.  12 passes.  Needs OpenGL 3.0.  By guest(r), GPL 2.0 or later.") },

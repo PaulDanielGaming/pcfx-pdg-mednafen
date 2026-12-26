@@ -72,9 +72,21 @@ struct CRT_PresetDesc
 };
 
 #include "shader_crt_data.inc"
+#include "shader_crt4k.inc"
+
+enum { CRT_DATA_PRESETS = sizeof(CRT_Presets) / sizeof(CRT_Presets[0]), CRT_PRESET_COUNT = CRT_DATA_PRESETS + sizeof(CRT4K_Presets) / sizeof(CRT4K_Presets[0]) };
+
+// The presets of shader_crt_data.inc, then those of shader_crt4k.inc: the order of CRT_PresetNames.
+static const CRT_PresetDesc& CRT_Preset(unsigned which)
+{
+ return (which < CRT_DATA_PRESETS) ? CRT_Presets[which] : CRT4K_Presets[which - CRT_DATA_PRESETS];
+}
 
 static std::string CRT_Inflate(unsigned index)
 {
+ if(index >= CRT4K_BLOB)
+  return CRT4K_Text[index - CRT4K_BLOB];
+
  const CRT_BlobDesc& b = CRT_Blobs[index];
  std::string ret;
  uLongf dlen = b.size;
@@ -183,11 +195,12 @@ class CRT_Chain
  unsigned history_pos;
  unsigned history_depth;	// highest OriginalHistory index any pass reads
  std::vector<float> param_values;
- // The preset's mask size parameter (Guest masksize, Easymode MASK_SIZE), or -1. Unless the
- // player sets it, it follows the picture's width on screen (see Run), so the mask keeps one
- // size on screen at 1080p and 4K.
+ std::vector<bool> param_set;	// set by the player (the overrides)
+ std::vector<float> param_base;	// the values before the picture's size is taken into account
+ // The preset's mask size parameter (Guest masksize, Easymode MASK_SIZE), or -1.  Unless the
+ // player sets it, it follows the picture's width on screen (see SizeParams).
  int mask_size_param;
- bool mask_size_set;
+ unsigned size_params_w;	// picture width the parameters are set for, 0 before the first frame
 
  GLhandleARB copy_v, copy_f, copy_p;
  GLint copy_scale_loc;
@@ -196,6 +209,7 @@ class CRT_Chain
 
  void Cleanup(void);
  void ApplyOverrides(const std::string& overrides);
+ void SizeParams(unsigned vp_w);
  GLhandleARB CompileStage(GLenum type, const char* src, const char* what);
  void Link(GLhandleARB* v, GLhandleARB* f, GLhandleARB* p, const char* vs, const char* fs, const char* what);
  void FindBindings(Pass& ps, unsigned pass_index);
@@ -381,8 +395,7 @@ void CRT_Chain::ApplyOverrides(const std::string& overrides)
      {
       param_values[i] = (float)v;
       applied = true;
-      if((int)i == mask_size_param)
-       mask_size_set = true;
+      param_set[i] = true;
       break;
      }
     }
@@ -438,7 +451,8 @@ CRT_Chain::CRT_Chain(OpenGL_Blitter* in_oblt, const CRT_PresetDesc* in_preset, c
 
   param_values.resize(preset->param_count);
   mask_size_param = -1;
-  mask_size_set = false;
+  size_params_w = 0;
+  param_set.assign(preset->param_count, false);
   for(unsigned i = 0; i < preset->param_count; i++)
   {
    param_values[i] = preset->params[i].value;
@@ -446,6 +460,7 @@ CRT_Chain::CRT_Chain(OpenGL_Blitter* in_oblt, const CRT_PresetDesc* in_preset, c
     mask_size_param = i;
   }
   ApplyOverrides(overrides);
+  param_base = param_values;
 
   MDFN_GL_TRY(oblt->p_glGenFramebuffers(1, &fbo));
 
@@ -653,6 +668,39 @@ static unsigned CRT_ScaleAxis(unsigned type, float factor, unsigned source, unsi
  return (unsigned)v;
 }
 
+// Sets the parameters that depend on the picture's width on screen: the calibrated values that
+// differ at 4K (CRT_SizeValues), and the mask size, 1 up to 4K (whose masks are drawn at one
+// screen pixel to a step) and 2 at 8K.
+void CRT_Chain::SizeParams(unsigned vp_w)
+{
+ if(vp_w == size_params_w)
+  return;
+
+ bool is4k = (vp_w >= CRT_4K_WIDTH);
+
+ // The Guest presets' 4K values make up for the light their 4K mask takes, so with the mask
+ // turned off the other set applies.
+ for(unsigned i = 0; i < preset->param_count; i++)
+  if(param_set[i] && param_base[i] < 0 && !strcmp(preset->params[i].name, "shadowMask"))
+   is4k = false;
+
+ size_params_w = vp_w;
+ CRT_Picture4K.store(is4k, std::memory_order_relaxed);
+
+ for(unsigned i = 0; i < preset->param_count; i++)
+ {
+  const CRT_SizeValue* sv = CRT_FindSizeValue(preset->name, preset->params[i].name);
+
+  if(param_set[i])
+   param_values[i] = (float)CRT_ConvertForSize(preset->name, preset->params[i].name, param_base[i], is4k);
+  else if(sv)
+   param_values[i] = (float)sv->Get(is4k, false);
+ }
+
+ if(mask_size_param >= 0 && !param_set[mask_size_param])
+  param_values[mask_size_param] = (float)std::max<int>(1, std::min<int>(4, (int)floor(vp_w / 2880.0 + 0.5)));
+}
+
 void CRT_Chain::Run(GLuint src_tex, unsigned w, unsigned h, unsigned tw, unsigned th, const MDFN_Rect* dest_rect)
 {
  static const GLfloat identity_mvp[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
@@ -663,12 +711,7 @@ void CRT_Chain::Run(GLuint src_tex, unsigned w, unsigned h, unsigned tw, unsigne
  const unsigned vp_h = dest_rect->h;
  const unsigned n = passes.size();
 
- // Mask size from the picture's width on screen: 1 up to about 2160 pixels wide (1080p and
- // 1440p), 2 at 4K (about 2880), and so on. The calibrated look (change log section 17) was set
- // at 1440 pixels wide; this keeps the mask's stripes the same size on screen, which is about
- // the same number of stripes across the picture, at every resolution (section 26).
- if(mask_size_param >= 0 && !mask_size_set)
-  param_values[mask_size_param] = (float)std::max<int>(1, std::min<int>(4, (int)floor(vp_w / 1440.0 + 0.5)));
+ SizeParams(vp_w);
 
  oblt->p_glDisable(GL_BLEND);
 
